@@ -829,6 +829,21 @@ func TestValidateRestoreSpecEnforcedFields(t *testing.T) {
 			overrideValue: velerov1.ResourcePolicyTypeUpdate,
 		},
 		{
+			name:          "ExistingVolumeDataPolicy",
+			enforcedValue: velerov1.VolumeDataPolicyTypeFull,
+			overrideValue: velerov1.VolumeDataPolicyTypeNone,
+		},
+		{
+			name:          "CSISnapshotTimeout",
+			enforcedValue: metav1.Duration{Duration: 12 * time.Hour},
+			overrideValue: metav1.Duration{Duration: 3 * time.Minute},
+		},
+		{
+			name:          "AllowExistingVolumeMismatch",
+			enforcedValue: ptr.To(true),
+			overrideValue: ptr.To(false),
+		},
+		{
 			name: "ResourceModifier",
 			enforcedValue: &corev1.TypedLocalObjectReference{
 				Name: "banana",
@@ -845,6 +860,11 @@ func TestValidateRestoreSpecEnforcedFields(t *testing.T) {
 			overrideValue: &corev1.TypedLocalObjectReference{
 				Name: "pear",
 			},
+		},
+		{
+			name:          "SkipDefaultResourceModifier",
+			enforcedValue: ptr.To(true),
+			overrideValue: ptr.To(false),
 		},
 	}
 	for _, test := range tests {
