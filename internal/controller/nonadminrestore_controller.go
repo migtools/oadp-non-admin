@@ -23,9 +23,9 @@ import (
 	"slices"
 
 	"github.com/go-logr/logr"
-	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
-	velerov2alpha1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v2alpha1"
-	"github.com/vmware-tanzu/velero/pkg/label"
+	velerov1 "github.com/velero-io/velero/pkg/apis/velero/v1"
+	velerov2alpha1 "github.com/velero-io/velero/pkg/apis/velero/v2alpha1"
+	"github.com/velero-io/velero/pkg/label"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -171,7 +171,7 @@ func (r *NonAdminRestoreReconciler) deleteVeleroRestoreAndRemoveFinalizer(ctx co
 	if veleroRestore != nil {
 		// All the data within VeleroRestore is stored in object storage, so veleroRestore deletion is not blocking
 		// and it will get removed by the Velero cleanup process when the restore object gets deleted
-		// https://github.com/vmware-tanzu/velero/blob/074f26539d3eb06c7b1a6af9b4975254e61b956c/pkg/cmd/cli/restore/delete.go#L122
+		// https://github.com/velero-io/velero/blob/074f26539d3eb06c7b1a6af9b4975254e61b956c/pkg/cmd/cli/restore/delete.go#L122
 		if err = r.Delete(ctx, veleroRestore); err != nil {
 			logger.Error(err, "Failed to delete VeleroRestore", constant.NameString, veleroRestore.Name)
 			return false, err

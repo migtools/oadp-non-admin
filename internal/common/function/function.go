@@ -28,7 +28,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/google/uuid"
 	oadpv1alpha1 "github.com/openshift/oadp-operator/api/v1alpha1"
-	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
+	velerov1 "github.com/velero-io/velero/pkg/apis/velero/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -262,7 +262,7 @@ func ValidateBslSpec(ctx context.Context, clientInstance client.Client, nonAdmin
 				)
 			}
 		} else {
-			// https://github.com/vmware-tanzu/velero/blob/9295be4cc061038b91b7bfaf55d99e9bc9dcf0af/pkg/cmd/server/config/config.go#L24
+			// https://github.com/velero-io/velero/blob/9295be4cc061038b91b7bfaf55d99e9bc9dcf0af/pkg/cmd/server/config/config.go#L24
 			if appliedBackupSyncPeriod <= time.Minute {
 				return fmt.Errorf(
 					bslSyncPeriodErrorMessage,
