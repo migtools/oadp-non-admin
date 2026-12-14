@@ -26,9 +26,9 @@ import (
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
-	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
-	velerov2alpha1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v2alpha1"
-	"github.com/vmware-tanzu/velero/pkg/label"
+	velerov1 "github.com/velero-io/velero/pkg/apis/velero/v1"
+	velerov2alpha1 "github.com/velero-io/velero/pkg/apis/velero/v2alpha1"
+	"github.com/velero-io/velero/pkg/label"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -386,7 +386,7 @@ var _ = ginkgo.Describe("Test full reconcile loop of NonAdminRestore Controller"
 					veleroDataDownload.Status = velerov2alpha1.DataDownloadStatus{
 						Phase: velerov2alpha1.DataDownloadPhaseCompleted,
 					}
-					// can not call .Status().Update() for veleroRestore object https://github.com/vmware-tanzu/velero/issues/8285
+					// can not call .Status().Update() for veleroRestore object https://github.com/velero-io/velero/issues/8285
 					gomega.Expect(k8sClient.Update(ctxTimeout, veleroRestore)).To(gomega.Succeed())
 					gomega.Expect(k8sClient.Update(ctxTimeout, veleroPodVolumeRestore)).To(gomega.Succeed())
 					gomega.Expect(k8sClient.Update(ctxTimeout, veleroDataDownload)).To(gomega.Succeed())

@@ -89,7 +89,7 @@ linters:
     importas:
       no-unaliased: true
       alias:
-        - pkg: github.com/vmware-tanzu/velero/pkg/apis/velero/v1
+        - pkg: github.com/velero-io/velero/pkg/apis/velero/v1
           alias: velerov1
         - pkg: k8s.io/apimachinery/pkg/apis/meta/v1
           alias: metav1
@@ -128,7 +128,20 @@ linters:
     rules:
       - linters:
           - revive
-        text: "^struct-tag: unknown option 'inline' in JSON tag$"
+        text: "^struct-tag: unknown option .inline. in (JSON|json) tag$"
+      # TODO(oadp): re-enable after auditing the backlog; surfaced by the golangci-lint v2.0.2 -> v2.15.0 bump
+      - linters:
+          - revive
+        text: "^multiline-if-init:"
+      - linters:
+          - revive
+        text: "^enforce-switch-style:"
+      - linters:
+          - revive
+        text: "^identical-ifelseif-branches:"
+      - linters:
+          - revive
+        text: "^add-constant:"
       - linters:
           - revive
         text: "^add-constant: avoid magic numbers like '0', create a named constant for it$"

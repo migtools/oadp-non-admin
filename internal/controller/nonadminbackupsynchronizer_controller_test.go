@@ -24,7 +24,7 @@ import (
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
-	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
+	velerov1 "github.com/velero-io/velero/pkg/apis/velero/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -150,7 +150,7 @@ var _ = ginkgo.Describe("Test full reconcile loop of NonAdminBackup Synchronizer
 						Phase:               velerov1.BackupPhaseCompleted,
 						CompletionTimestamp: &metav1.Time{Time: time.Now()},
 					}
-					// can not call .Status().Update() for veleroBackup object https://github.com/vmware-tanzu/velero/issues/8285
+					// can not call .Status().Update() for veleroBackup object https://github.com/velero-io/velero/issues/8285
 					gomega.Expect(k8sClient.Update(ctx, backup)).To(gomega.Succeed())
 				}
 			}

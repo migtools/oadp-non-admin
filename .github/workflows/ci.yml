@@ -29,8 +29,8 @@ jobs:
       - name: Go unit and integration tests
         run: make simulation-test
 
-      # Built from source with the repo's Go toolchain (the prebuilt golangci-lint v2.0.2
-      # release binary is built with Go 1.24 and cannot lint a go 1.26 module).
+      # Built from source with the repo's Go toolchain. Must be a golangci-lint whose
+      # bundled x/tools/go/types can decode go 1.27 export data (v2.0.2 cannot).
       - name: Go linters
         run: make lint
 

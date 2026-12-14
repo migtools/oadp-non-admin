@@ -30,7 +30,7 @@ import (
 	"github.com/onsi/ginkgo/v2"
 	oadpv1alpha1 "github.com/openshift/oadp-operator/api/v1alpha1"
 	"github.com/stretchr/testify/assert"
-	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
+	velerov1 "github.com/velero-io/velero/pkg/apis/velero/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -825,8 +825,23 @@ func TestValidateRestoreSpecEnforcedFields(t *testing.T) {
 		},
 		{
 			name:          "ExistingResourcePolicy",
-			enforcedValue: velerov1.PolicyTypeNone,
-			overrideValue: velerov1.PolicyTypeUpdate,
+			enforcedValue: velerov1.ResourcePolicyTypeNone,
+			overrideValue: velerov1.ResourcePolicyTypeUpdate,
+		},
+		{
+			name:          "ExistingVolumeDataPolicy",
+			enforcedValue: velerov1.VolumeDataPolicyTypeFull,
+			overrideValue: velerov1.VolumeDataPolicyTypeNone,
+		},
+		{
+			name:          "CSISnapshotTimeout",
+			enforcedValue: metav1.Duration{Duration: 12 * time.Hour},
+			overrideValue: metav1.Duration{Duration: 3 * time.Minute},
+		},
+		{
+			name:          "AllowExistingVolumeMismatch",
+			enforcedValue: ptr.To(true),
+			overrideValue: ptr.To(false),
 		},
 		{
 			name: "ResourceModifier",
@@ -845,6 +860,11 @@ func TestValidateRestoreSpecEnforcedFields(t *testing.T) {
 			overrideValue: &corev1.TypedLocalObjectReference{
 				Name: "pear",
 			},
+		},
+		{
+			name:          "SkipDefaultResourceModifier",
+			enforcedValue: ptr.To(true),
+			overrideValue: ptr.To(false),
 		},
 	}
 	for _, test := range tests {
