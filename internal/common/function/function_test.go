@@ -825,8 +825,8 @@ func TestValidateRestoreSpecEnforcedFields(t *testing.T) {
 		},
 		{
 			name:          "ExistingResourcePolicy",
-			enforcedValue: velerov1.PolicyTypeNone,
-			overrideValue: velerov1.PolicyTypeUpdate,
+			enforcedValue: velerov1.ResourcePolicyTypeNone,
+			overrideValue: velerov1.ResourcePolicyTypeUpdate,
 		},
 		{
 			name: "ResourceModifier",
