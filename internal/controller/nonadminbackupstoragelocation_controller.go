@@ -221,6 +221,7 @@ func (r *NonAdminBackupStorageLocationReconciler) Reconcile(ctx context.Context,
 		if err != nil {
 			return ctrl.Result{}, err
 		} else if requeue {
+			//nolint:staticcheck // SA1019: keep immediate requeue semantics; RequeueAfter would bypass rate limiting
 			return ctrl.Result{Requeue: true}, nil
 		}
 	}
