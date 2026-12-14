@@ -89,7 +89,7 @@ linters:
     importas:
       no-unaliased: true
       alias:
-        - pkg: github.com/vmware-tanzu/velero/pkg/apis/velero/v1
+        - pkg: github.com/velero-io/velero/pkg/apis/velero/v1
           alias: velerov1
         - pkg: k8s.io/apimachinery/pkg/apis/meta/v1
           alias: metav1
