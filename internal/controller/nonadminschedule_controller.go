@@ -22,11 +22,10 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/robfig/cron/v3"
-	velerov1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
+	velerov1 "github.com/velero-io/velero/pkg/apis/velero/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -100,6 +99,7 @@ func (r *NonAdminScheduleReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		if err := r.Update(ctx, nas); err != nil {
 			return ctrl.Result{}, err
 		}
+		//nolint:staticcheck // SA1019: keep immediate requeue semantics; RequeueAfter would bypass rate limiting
 		return ctrl.Result{Requeue: true}, nil
 	}
 
@@ -112,6 +112,7 @@ func (r *NonAdminScheduleReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		if err := r.Status().Update(ctx, nas); err != nil {
 			return ctrl.Result{}, err
 		}
+		//nolint:staticcheck // SA1019: keep immediate requeue semantics; RequeueAfter would bypass rate limiting
 		return ctrl.Result{Requeue: true}, nil
 	}
 
@@ -158,6 +159,7 @@ func (r *NonAdminScheduleReconciler) reconcileDeletion(ctx context.Context, nas 
 			if err = r.Delete(ctx, veleroSchedule); err != nil {
 				return ctrl.Result{}, err
 			}
+			//nolint:staticcheck // SA1019: keep immediate requeue semantics; RequeueAfter would bypass rate limiting
 			return ctrl.Result{Requeue: true}, nil
 		}
 		if !apierrors.IsNotFound(err) {
@@ -494,8 +496,8 @@ func (r *NonAdminScheduleReconciler) updateStatus(ctx context.Context, nas *nacv
 		Message: "schedule accepted",
 	})
 
-	sort.Slice(backups, func(i, j int) bool {
-		return backups[i].CreationTimestamp.After(backups[j].CreationTimestamp.Time)
+	slices.SortFunc(backups, func(a, b velerov1.Backup) int {
+		return b.CreationTimestamp.Compare(a.CreationTimestamp.Time)
 	})
 	nas.Status.RecentBackups = nil
 	for index, backup := range backups {
