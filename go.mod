@@ -7,7 +7,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/onsi/ginkgo/v2 v2.19.0
 	github.com/onsi/gomega v1.33.1
-	github.com/openshift/oadp-operator v1.0.2-0.20261214090025-91f55c6dcf17
+	github.com/openshift/oadp-operator v1.0.2-0.20261215052842-d9e7032cdcf1
 	github.com/sirupsen/logrus v1.9.3
 	github.com/stretchr/testify v1.11.1
 	github.com/vmware-tanzu/velero v1.16.2
@@ -102,6 +102,6 @@ require (
 	sigs.k8s.io/yaml v1.4.0 // indirect
 )
 
-replace github.com/vmware-tanzu/velero => github.com/openshift/velero v0.10.2-0.20261211155450-a552444dc44a
+replace github.com/vmware-tanzu/velero => github.com/openshift/velero v0.10.2-0.20261215004204-837d33b38add
 
 exclude github.com/kcp-dev/kcp/sdk v0.0.0-00010101000000-000000000000
