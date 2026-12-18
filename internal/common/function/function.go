@@ -318,7 +318,17 @@ func ValidateBslSpec(ctx context.Context, clientInstance client.Client, nonAdmin
 		}
 		return fmt.Errorf("failed to get BSL credentials secret: %v", err)
 	}
-	return nil
+
+	credentialKey := nonAdminBsl.Spec.BackupStorageLocationSpec.Credential.Key
+	credentialData, found := secret.Data[credentialKey]
+	if !found {
+		return fmt.Errorf("BSL credentials secret %q does not contain key %q", secret.Name, credentialKey)
+	}
+	return ValidateNonAdminBslCredential(
+		nonAdminBsl.Spec.BackupStorageLocationSpec.Provider,
+		nonAdminBsl.Spec.BackupStorageLocationSpec.Config,
+		credentialData,
+	)
 }
 
 func formatCredentialToString(credential *corev1.SecretKeySelector) string {
