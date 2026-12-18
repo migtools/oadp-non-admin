@@ -425,6 +425,13 @@ func (r *NonAdminBackupStorageLocationReconciler) initNaBSLCreate(ctx context.Co
 func (r *NonAdminBackupStorageLocationReconciler) validateNaBSLSpec(ctx context.Context, logger logr.Logger, nabsl *nacv1alpha1.NonAdminBackupStorageLocation) (bool, error) {
 	err := function.ValidateBslSpec(ctx, r.Client, nabsl, r.EnforcedBslSpec, r.SyncPeriod, r.DefaultSyncPeriod)
 	if err != nil {
+		// A credential that is not allowed must not stay in the OADP namespace,
+		// including one synced before it was changed or before this check existed.
+		if function.IsInvalidCredentialError(err) {
+			if removeErr := r.removeSyncedSecretForInvalidCredential(ctx, logger, nabsl); removeErr != nil {
+				return false, removeErr
+			}
+		}
 		updatedPhase := updateNonAdminPhase(&nabsl.Status.Phase, nacv1alpha1.NonAdminPhaseBackingOff)
 		updatedCondition := meta.SetStatusCondition(&nabsl.Status.Conditions,
 			metav1.Condition{
@@ -737,6 +744,24 @@ func (r *NonAdminBackupStorageLocationReconciler) createNonAdminRequest(ctx cont
 }
 
 // syncSecrets creates the VeleroBackupStorageLocation secret in the OADP namespace
+// removeSyncedSecretForInvalidCredential deletes the Velero BSL secret synced for nabsl, if any,
+// and marks the secret as not synced.
+func (r *NonAdminBackupStorageLocationReconciler) removeSyncedSecretForInvalidCredential(ctx context.Context, logger logr.Logger, nabsl *nacv1alpha1.NonAdminBackupStorageLocation) error {
+	if nabsl.Status.VeleroBackupStorageLocation == nil || nabsl.Status.VeleroBackupStorageLocation.NACUUID == constant.EmptyString {
+		return nil
+	}
+	if _, err := r.deleteVeleroBSLSecret(ctx, logger, nabsl); err != nil {
+		return err
+	}
+	meta.SetStatusCondition(&nabsl.Status.Conditions, metav1.Condition{
+		Type:    string(nacv1alpha1.NonAdminBSLConditionSecretSynced),
+		Status:  metav1.ConditionFalse,
+		Reason:  "InvalidCredential",
+		Message: "Secret is not synced to the OADP namespace because the credential is not allowed",
+	})
+	return nil
+}
+
 func (r *NonAdminBackupStorageLocationReconciler) syncSecrets(ctx context.Context, logger logr.Logger, nabsl *nacv1alpha1.NonAdminBackupStorageLocation) (bool, error) {
 	// Skip syncing if the VeleroBackupStorageLocation UUID is not set or the source secret is not set in the spec
 	if nabsl.Status.VeleroBackupStorageLocation == nil ||
@@ -754,6 +779,31 @@ func (r *NonAdminBackupStorageLocationReconciler) syncSecrets(ctx context.Contex
 	}, sourceNaBSLSecret); err != nil {
 		logger.Error(err, "Failed to get secret", "secretName", nabsl.Spec.BackupStorageLocationSpec.Credential.Name)
 		return false, err
+	}
+
+	// Validate the credential again right before copying it. Only the referenced key is copied,
+	// since it is the only one the Velero BSL uses.
+	credentialKey := nabsl.Spec.BackupStorageLocationSpec.Credential.Key
+	credentialData, found := sourceNaBSLSecret.Data[credentialKey]
+	if !found {
+		err := fmt.Errorf("BSL credentials secret %q does not contain key %q", sourceNaBSLSecret.Name, credentialKey)
+		logger.Error(err, "Failed to sync secret")
+		return false, reconcile.TerminalError(err)
+	}
+	if err := function.ValidateNonAdminBslCredential(
+		nabsl.Spec.BackupStorageLocationSpec.Provider,
+		nabsl.Spec.BackupStorageLocationSpec.Config,
+		credentialData,
+	); err != nil {
+		logger.Error(err, "Refusing to sync secret")
+		if removeErr := r.removeSyncedSecretForInvalidCredential(ctx, logger, nabsl); removeErr != nil {
+			return false, removeErr
+		}
+		if updateErr := r.Status().Update(ctx, nabsl); updateErr != nil {
+			logger.Error(updateErr, failedUpdateStatusError)
+			return false, updateErr
+		}
+		return false, reconcile.TerminalError(err)
 	}
 
 	veleroObjectsNACUUID := nabsl.Status.VeleroBackupStorageLocation.NACUUID
@@ -783,12 +833,9 @@ func (r *NonAdminBackupStorageLocationReconciler) syncSecrets(ctx context.Contex
 		// This could lead to unexpected behavior if the user specifies
 		// nac specific labels or annotations on the source secret
 
-		// Sync secret data
+		// Sync only the validated credential key
 		veleroBslSecret.Type = sourceNaBSLSecret.Type
-		veleroBslSecret.Data = make(map[string][]byte)
-		for k, v := range sourceNaBSLSecret.Data {
-			veleroBslSecret.Data[k] = v
-		}
+		veleroBslSecret.Data = map[string][]byte{credentialKey: credentialData}
 		return nil
 	})
 

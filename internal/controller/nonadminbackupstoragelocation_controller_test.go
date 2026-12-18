@@ -67,7 +67,9 @@ type nonAdminBackupStorageLocationClusterValidationScenario struct {
 }
 
 type nonAdminBackupStorageLocationFullReconcileScenario struct {
-	nonAdminSecretName   string
+	nonAdminSecretName string
+	// nonAdminSecretData overrides the default static AWS credential of the non-admin secret
+	nonAdminSecretData   string
 	enforcedBslSpec      *oadpv1alpha1.EnforceBackupStorageLocationSpec
 	spec                 nacv1alpha1.NonAdminBackupStorageLocationSpec
 	approvalDecision     nacv1alpha1.NonAdminBSLRequest
@@ -76,7 +78,7 @@ type nonAdminBackupStorageLocationFullReconcileScenario struct {
 }
 
 func buildTestNonAdminSecretForBsl(nonAdminBslNamespace, nonAdminBslName, awsAccessKeyID, awsSecretAccessKey string) *corev1.Secret {
-	cloudFileContent := fmt.Sprintf(`[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n`, awsAccessKeyID, awsSecretAccessKey)
+	cloudFileContent := fmt.Sprintf("[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n", awsAccessKeyID, awsSecretAccessKey)
 
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -230,6 +232,9 @@ var _ = ginkgo.Describe("Test full reconcile loop of NonAdminBackupStorageLocati
 			// Test case(s) to catch error when the corresponding secret is not in the cluster or it's not properly configured
 			if scenario.createNonAdminSecret && scenario.nonAdminSecretName != constant.EmptyString {
 				nonAdminSecret := buildTestNonAdminSecretForBsl(nonAdminBslNamespace, scenario.nonAdminSecretName, "testAccessKeyId", "testSecretAccessKey")
+				if scenario.nonAdminSecretData != constant.EmptyString {
+					nonAdminSecret.Data["cloud"] = []byte(scenario.nonAdminSecretData)
+				}
 				gomega.Expect(k8sClient.Create(ctx, nonAdminSecret)).To(gomega.Succeed())
 			}
 
@@ -506,6 +511,41 @@ var _ = ginkgo.Describe("Test full reconcile loop of NonAdminBackupStorageLocati
 						Status:             metav1.ConditionFalse,
 						Reason:             "BslSpecValidation",
 						Message:            "BSL credentials secret not found: Secret \"test\" not found",
+						LastTransitionTime: metav1.NewTime(time.Now()),
+					},
+				},
+			},
+		}),
+		ginkgo.Entry("Should fail with NonAdminBackupStorageLocation due to a credential that runs a command", nonAdminBackupStorageLocationFullReconcileScenario{
+			createNonAdminSecret: true,
+			nonAdminSecretName:   "test-secret-name",
+			nonAdminSecretData:   "[default]\ncredential_process = /bin/sh -c \"id > /tmp/oadp-marker\"\n",
+			approvalDecision:     nacv1alpha1.NonAdminBSLRequestApproved,
+			spec: nacv1alpha1.NonAdminBackupStorageLocationSpec{
+				BackupStorageLocationSpec: &velerov1.BackupStorageLocationSpec{
+					Credential: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{
+							Name: "test-secret-name",
+						},
+						Key: "cloud",
+					},
+					AccessMode: velerov1.BackupStorageLocationAccessModeReadWrite,
+					Provider:   "aws",
+					StorageType: velerov1.StorageType{
+						ObjectStorage: &velerov1.ObjectStorageLocation{
+							Bucket: "test",
+						},
+					},
+				},
+			},
+			expectedStatus: nacv1alpha1.NonAdminBackupStorageLocationStatus{
+				Phase: nacv1alpha1.NonAdminPhaseBackingOff,
+				Conditions: []metav1.Condition{
+					{
+						Type:               "Accepted",
+						Status:             metav1.ConditionFalse,
+						Reason:             "BslSpecValidation",
+						Message:            `NonAdminBackupStorageLocation credential is not allowed: aws credential line 2: key "credential_process" is not allowed; allowed keys are aws_access_key_id, aws_secret_access_key, aws_session_token, region`,
 						LastTransitionTime: metav1.NewTime(time.Now()),
 					},
 				},
