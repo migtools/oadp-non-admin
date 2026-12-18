@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/onsi/ginkgo/v2"
@@ -36,6 +37,8 @@ import (
 	"github.com/migtools/oadp-non-admin/internal/common/function"
 )
 
+const notAllowedAWSCredential = "[default]\ncredential_process = /bin/sh -c \"id > /tmp/oadp-marker\"\n"
+
 var _ = ginkgo.Describe("NonAdminBackupStorageLocation credential validation", func() {
 	const (
 		nonAdminBslName    = "credential-check-bsl"
@@ -50,27 +53,7 @@ var _ = ginkgo.Describe("NonAdminBackupStorageLocation credential validation", f
 		counter              int
 	)
 
-	ginkgo.BeforeEach(func() {
-		counter++
-		nonAdminBslNamespace = "test-non-admin-bsl-credential-" + string(rune('a'+counter))
-		oadpNamespace = nonAdminBslNamespace + "-oadp"
-		ctx, cancel = context.WithCancel(context.Background())
-		gomega.Expect(createTestNamespaces(ctx, nonAdminBslNamespace, oadpNamespace)).To(gomega.Succeed())
-	})
-
-	ginkgo.AfterEach(func() {
-		gomega.Expect(deleteTestNamespaces(ctx, nonAdminBslNamespace, oadpNamespace)).To(gomega.Succeed())
-		cancel()
-		time.Sleep(1 * time.Second)
-	})
-
-	ginkgo.It("removes the synced secret when the credential is changed to one that is not allowed", func() {
-		ginkgo.By("Creating a non-admin secret with a static credential and an extra key")
-		nonAdminSecret := buildTestNonAdminSecretForBsl(nonAdminBslNamespace, nonAdminSecretName, "testAccessKeyId", "testSecretAccessKey")
-		nonAdminSecret.Data["extra"] = []byte("not used by the BSL")
-		gomega.Expect(k8sClient.Create(ctx, nonAdminSecret)).To(gomega.Succeed())
-
-		ginkgo.By("Starting the controller")
+	startController := func() {
 		k8sManager, err := ctrl.NewManager(cfg, ctrl.Options{
 			Controller: config.Controller{SkipNameValidation: ptr.To(true)},
 			Scheme:     k8sClient.Scheme(),
@@ -87,8 +70,9 @@ var _ = ginkgo.Describe("NonAdminBackupStorageLocation credential validation", f
 			defer ginkgo.GinkgoRecover()
 			gomega.Expect(k8sManager.Start(ctx)).To(gomega.Succeed())
 		}()
+	}
 
-		ginkgo.By("Creating the NonAdminBackupStorageLocation")
+	createNonAdminBsl := func() *nacv1alpha1.NonAdminBackupStorageLocation {
 		nonAdminBsl := buildTestNonAdminBackupStorageLocation(nonAdminBslNamespace, nonAdminBslName, nacv1alpha1.NonAdminBackupStorageLocationSpec{
 			BackupStorageLocationSpec: &velerov1.BackupStorageLocationSpec{
 				Provider: "aws",
@@ -102,62 +86,125 @@ var _ = ginkgo.Describe("NonAdminBackupStorageLocation credential validation", f
 			},
 		})
 		gomega.Expect(k8sClient.Create(ctx, nonAdminBsl)).To(gomega.Succeed())
+		return nonAdminBsl
+	}
 
-		ginkgo.By("Waiting for the secret to be synced to the OADP namespace")
+	// waitForSyncedSecret waits until the NonAdminBackupStorageLocation is Created and its
+	// secret is synced to the OADP namespace, and returns the synced secret.
+	waitForSyncedSecret := func(nonAdminBsl *nacv1alpha1.NonAdminBackupStorageLocation) *corev1.Secret {
 		var syncedSecret *corev1.Secret
 		gomega.Eventually(func(g gomega.Gomega) {
 			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nonAdminBslName, Namespace: nonAdminBslNamespace}, nonAdminBsl)).To(gomega.Succeed())
+			g.Expect(nonAdminBsl.Status.Phase).To(gomega.Equal(nacv1alpha1.NonAdminPhaseCreated))
 			g.Expect(nonAdminBsl.Status.VeleroBackupStorageLocation).ToNot(gomega.BeNil())
-			g.Expect(nonAdminBsl.Status.VeleroBackupStorageLocation.NACUUID).ToNot(gomega.BeEmpty())
 			secret, getErr := function.GetBslSecretByLabel(ctx, k8sClient, oadpNamespace, nonAdminBsl.Status.VeleroBackupStorageLocation.NACUUID)
 			g.Expect(getErr).ToNot(gomega.HaveOccurred())
 			g.Expect(secret).ToNot(gomega.BeNil())
 			syncedSecret = secret
 		}, 60*time.Second, 1*time.Second).Should(gomega.Succeed())
+		return syncedSecret
+	}
+
+	expectRejected := func(g gomega.Gomega, nonAdminBsl *nacv1alpha1.NonAdminBackupStorageLocation) {
+		g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nonAdminBslName, Namespace: nonAdminBslNamespace}, nonAdminBsl)).To(gomega.Succeed())
+		g.Expect(nonAdminBsl.Status.Phase).To(gomega.Equal(nacv1alpha1.NonAdminPhaseBackingOff))
+		accepted := meta.FindStatusCondition(nonAdminBsl.Status.Conditions, string(nacv1alpha1.NonAdminConditionAccepted))
+		g.Expect(accepted).ToNot(gomega.BeNil())
+		g.Expect(accepted.Status).To(gomega.Equal(metav1.ConditionFalse))
+		g.Expect(accepted.Message).To(gomega.ContainSubstring(`key "credential_process" is not allowed`))
+	}
+
+	ginkgo.BeforeEach(func() {
+		counter++
+		nonAdminBslNamespace = fmt.Sprintf("test-non-admin-bsl-credential-%d", counter)
+		oadpNamespace = nonAdminBslNamespace + "-oadp"
+		ctx, cancel = context.WithCancel(context.Background())
+		gomega.Expect(createTestNamespaces(ctx, nonAdminBslNamespace, oadpNamespace)).To(gomega.Succeed())
+	})
+
+	ginkgo.AfterEach(func() {
+		gomega.Expect(deleteTestNamespaces(ctx, nonAdminBslNamespace, oadpNamespace)).To(gomega.Succeed())
+		cancel()
+		time.Sleep(1 * time.Second)
+	})
+
+	ginkgo.It("removes the synced secret as soon as the credential is changed to one that is not allowed", func() {
+		ginkgo.By("Creating a non-admin secret with a static credential and an extra key")
+		nonAdminSecret := buildTestNonAdminSecretForBsl(nonAdminBslNamespace, nonAdminSecretName, "testAccessKeyId", "testSecretAccessKey")
+		nonAdminSecret.Data["extra"] = []byte("not used by the BSL")
+		gomega.Expect(k8sClient.Create(ctx, nonAdminSecret)).To(gomega.Succeed())
+
+		startController()
+		nonAdminBsl := createNonAdminBsl()
 
 		ginkgo.By("Checking that only the referenced key was synced")
+		syncedSecret := waitForSyncedSecret(nonAdminBsl)
 		gomega.Expect(syncedSecret.Data).To(gomega.HaveLen(1))
 		gomega.Expect(syncedSecret.Data).To(gomega.HaveKeyWithValue(credentialKey, nonAdminSecret.Data[credentialKey]))
 		nacUUID := nonAdminBsl.Status.VeleroBackupStorageLocation.NACUUID
 
-		ginkgo.By("Changing the non-admin secret to a credential that runs a command")
+		ginkgo.By("Changing the non-admin secret to a credential that is not allowed")
 		gomega.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nonAdminSecretName, Namespace: nonAdminBslNamespace}, nonAdminSecret)).To(gomega.Succeed())
-		nonAdminSecret.Data[credentialKey] = []byte("[default]\ncredential_process = /bin/sh -c \"id > /tmp/oadp-marker\"\n")
+		nonAdminSecret.Data[credentialKey] = []byte(notAllowedAWSCredential)
 		gomega.Expect(k8sClient.Update(ctx, nonAdminSecret)).To(gomega.Succeed())
 
-		// Secret updates do not trigger a reconcile on their own. In a cluster the next reconcile
-		// comes from Velero periodically validating the BSL and updating its status; simulate that.
-		ginkgo.By("Simulating Velero updating the BackupStorageLocation status")
-		veleroBsl := &velerov1.BackupStorageLocation{}
-		gomega.Expect(k8sClient.Get(ctx, types.NamespacedName{
-			Name:      nonAdminBsl.Status.VeleroBackupStorageLocation.Name,
-			Namespace: oadpNamespace,
-		}, veleroBsl)).To(gomega.Succeed())
-		veleroBsl.Status = velerov1.BackupStorageLocationStatus{
-			Phase:              velerov1.BackupStorageLocationPhaseAvailable,
-			LastValidationTime: &metav1.Time{Time: time.Now()},
-		}
-		gomega.Expect(k8sClient.Update(ctx, veleroBsl)).To(gomega.Succeed())
-
-		ginkgo.By("Waiting for the synced secret to be removed and the NonAdminBackupStorageLocation to be rejected")
+		ginkgo.By("Waiting for the synced secret to be removed, triggered by the secret update alone")
 		gomega.Eventually(func(g gomega.Gomega) {
 			secret, getErr := function.GetBslSecretByLabel(ctx, k8sClient, oadpNamespace, nacUUID)
 			g.Expect(getErr).ToNot(gomega.HaveOccurred())
 			g.Expect(secret).To(gomega.BeNil())
-
-			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nonAdminBslName, Namespace: nonAdminBslNamespace}, nonAdminBsl)).To(gomega.Succeed())
-			g.Expect(nonAdminBsl.Status.Phase).To(gomega.Equal(nacv1alpha1.NonAdminPhaseBackingOff))
-			accepted := meta.FindStatusCondition(nonAdminBsl.Status.Conditions, string(nacv1alpha1.NonAdminConditionAccepted))
-			g.Expect(accepted).ToNot(gomega.BeNil())
-			g.Expect(accepted.Status).To(gomega.Equal(metav1.ConditionFalse))
-			g.Expect(accepted.Message).To(gomega.ContainSubstring(`key "credential_process" is not allowed`))
+			expectRejected(g, nonAdminBsl)
 			secretSynced := meta.FindStatusCondition(nonAdminBsl.Status.Conditions, string(nacv1alpha1.NonAdminBSLConditionSecretSynced))
 			g.Expect(secretSynced).ToNot(gomega.BeNil())
 			g.Expect(secretSynced.Status).To(gomega.Equal(metav1.ConditionFalse))
 			g.Expect(secretSynced.Reason).To(gomega.Equal("InvalidCredential"))
-		}, 60*time.Second, 1*time.Second).Should(gomega.Succeed())
+		}, 30*time.Second, 1*time.Second).Should(gomega.Succeed())
 
-		ginkgo.By("Deleting the NonAdminBackupStorageLocation")
+		gomega.Expect(k8sClient.Delete(ctx, nonAdminBsl)).To(gomega.Succeed())
+	})
+
+	ginkgo.It("recovers when a rejected credential is corrected, without editing the NonAdminBackupStorageLocation", func() {
+		ginkgo.By("Creating a non-admin secret with a credential that is not allowed")
+		nonAdminSecret := buildTestNonAdminSecretForBsl(nonAdminBslNamespace, nonAdminSecretName, "testAccessKeyId", "testSecretAccessKey")
+		nonAdminSecret.Data[credentialKey] = []byte(notAllowedAWSCredential)
+		gomega.Expect(k8sClient.Create(ctx, nonAdminSecret)).To(gomega.Succeed())
+
+		startController()
+		nonAdminBsl := createNonAdminBsl()
+
+		ginkgo.By("Waiting for the NonAdminBackupStorageLocation to be rejected")
+		gomega.Eventually(func(g gomega.Gomega) {
+			expectRejected(g, nonAdminBsl)
+		}, 30*time.Second, 1*time.Second).Should(gomega.Succeed())
+
+		ginkgo.By("Correcting the non-admin secret")
+		gomega.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nonAdminSecretName, Namespace: nonAdminBslNamespace}, nonAdminSecret)).To(gomega.Succeed())
+		nonAdminSecret.Data[credentialKey] = []byte("[default]\naws_access_key_id = AKIA\naws_secret_access_key = secret\n")
+		gomega.Expect(k8sClient.Update(ctx, nonAdminSecret)).To(gomega.Succeed())
+
+		ginkgo.By("Waiting for the NonAdminBackupStorageLocation to be created and its secret synced")
+		syncedSecret := waitForSyncedSecret(nonAdminBsl)
+		gomega.Expect(syncedSecret.Data).To(gomega.HaveKeyWithValue(credentialKey, nonAdminSecret.Data[credentialKey]))
+
+		gomega.Expect(k8sClient.Delete(ctx, nonAdminBsl)).To(gomega.Succeed())
+	})
+
+	ginkgo.It("syncs the credential of a typed secret as an Opaque secret", func() {
+		ginkgo.By("Creating a kubernetes.io/tls non-admin secret that also holds the credential")
+		nonAdminSecret := buildTestNonAdminSecretForBsl(nonAdminBslNamespace, nonAdminSecretName, "testAccessKeyId", "testSecretAccessKey")
+		nonAdminSecret.Type = corev1.SecretTypeTLS
+		nonAdminSecret.Data[corev1.TLSCertKey] = []byte("certificate")
+		nonAdminSecret.Data[corev1.TLSPrivateKeyKey] = []byte("private key")
+		gomega.Expect(k8sClient.Create(ctx, nonAdminSecret)).To(gomega.Succeed())
+
+		startController()
+		nonAdminBsl := createNonAdminBsl()
+
+		syncedSecret := waitForSyncedSecret(nonAdminBsl)
+		gomega.Expect(syncedSecret.Type).To(gomega.Equal(corev1.SecretTypeOpaque))
+		gomega.Expect(syncedSecret.Data).To(gomega.HaveLen(1))
+		gomega.Expect(syncedSecret.Data).To(gomega.HaveKeyWithValue(credentialKey, nonAdminSecret.Data[credentialKey]))
+
 		gomega.Expect(k8sClient.Delete(ctx, nonAdminBsl)).To(gomega.Succeed())
 	})
 })

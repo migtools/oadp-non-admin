@@ -29,11 +29,9 @@ import (
 // The credential of a NonAdminBackupStorageLocation is written by a non-admin
 // user, copied into the OADP namespace and then read by Velero, its plugins,
 // node-agent and data mover pods, all running with Velero's identity. Cloud
-// credential files support more than static keys: AWS shared config can run a
-// command (credential_process) or read local files (web_identity_token_file),
-// GCP external_account credentials can read local files or URLs, and the Azure
-// credential file can point at a certificate file on disk. Any of these would
-// let a non-admin user execute commands or read files with Velero's privileges.
+// credential files support more than static keys, such as credential sources
+// backed by processes, local files or URLs, which are not appropriate for
+// credentials supplied by non-admin users.
 //
 // Only static credentials are therefore accepted. The parsing below mirrors how
 // each consumer reads the file, and is stricter wherever the formats allow
@@ -48,6 +46,18 @@ const (
 	// azureStorageAccountKeyEnvVarConfig is the BSL config key that names the
 	// credential file entry holding the Azure storage account access key.
 	azureStorageAccountKeyEnvVarConfig = "storageAccountKeyEnvVar"
+
+	// awsProfileConfig is the BSL config key that selects the AWS profile.
+	awsProfileConfig  = "profile"
+	awsDefaultProfile = "default"
+
+	awsAccessKeyIDKey     = "aws_access_key_id"
+	awsSecretAccessKeyKey = "aws_secret_access_key" // #nosec G101 -- credential file key name, not a credential
+
+	azureTenantIDKey          = "AZURE_TENANT_ID"
+	azureClientIDKey          = "AZURE_CLIENT_ID"
+	azureClientSecretKey      = "AZURE_CLIENT_SECRET" // #nosec G101 -- credential file key name, not a credential
+	azureClientCertificateKey = "AZURE_CLIENT_CERTIFICATE"
 
 	gcpServiceAccountType = "service_account"
 )
@@ -114,7 +124,7 @@ var deniedAzureCredentialKeys = map[string]struct{}{
 func ValidateNonAdminBslCredential(provider string, bslConfig map[string]string, data []byte) error {
 	switch strings.TrimPrefix(strings.ToLower(strings.TrimSpace(provider)), veleroProviderPrefix) {
 	case providerAWS:
-		return validateAWSCredential(data)
+		return validateAWSCredential(data, bslConfig)
 	case providerAzure:
 		return validateAzureCredential(data, bslConfig)
 	case providerGCP:
@@ -126,13 +136,18 @@ func ValidateNonAdminBslCredential(provider string, bslConfig map[string]string,
 }
 
 // validateAWSCredential accepts an AWS shared credentials file containing only
-// profile sections and static credential keys.
+// profile sections and static credential keys, and requires the profile Velero
+// uses to provide an access key and secret key. Without them the AWS SDK falls
+// back to other credential sources, such as the pod's own cloud identity.
 //
 // It follows the AWS SDK shared config parser: lines split on "\n", comments
 // start with "#" or ";", keys are separated from values by "=" or ":" and are
-// case-insensitive. Indented lines (sub-properties and continuations) and
-// non-profile sections (for example "services" or "sso-session") are rejected.
-func validateAWSCredential(data []byte) error {
+// case-insensitive, and the last assignment of a key in a section wins.
+// Indented lines (sub-properties and continuations) and non-profile sections
+// (for example "services" or "sso-session") are rejected.
+func validateAWSCredential(data []byte, bslConfig map[string]string) error {
+	sections := map[string]map[string]string{}
+	currentSection := ""
 	for i, rawLine := range strings.Split(string(data), "\n") {
 		lineNumber := i + 1
 		line := strings.TrimSuffix(rawLine, "\r")
@@ -149,13 +164,18 @@ func validateAWSCredential(data []byte) error {
 		}
 
 		if section, ok := awsProfileSection(line); ok {
-			if err := validateAWSProfileSection(section); err != nil {
+			name, err := awsProfileSectionName(section)
+			if err != nil {
 				return invalidCredential("aws credential line %d: %s", lineNumber, err)
+			}
+			currentSection = name
+			if _, exists := sections[name]; !exists {
+				sections[name] = map[string]string{}
 			}
 			continue
 		}
 
-		key, ok := awsPropertyKey(line)
+		key, value, ok := awsProperty(line)
 		if !ok {
 			return invalidCredential("aws credential line %d: unrecognized content", lineNumber)
 		}
@@ -163,8 +183,32 @@ func validateAWSCredential(data []byte) error {
 			return invalidCredential("aws credential line %d: key %q is not allowed; allowed keys are %s",
 				lineNumber, key, sortedKeys(allowedAWSCredentialKeys))
 		}
+		// The AWS SDK ignores properties outside of a section.
+		if currentSection != "" {
+			sections[currentSection][key] = value
+		}
+	}
+
+	profile := bslConfig[awsProfileConfig]
+	if profile == "" {
+		profile = awsDefaultProfile
+	}
+	if awsProfileValue(sections, profile, awsAccessKeyIDKey) == "" ||
+		awsProfileValue(sections, profile, awsSecretAccessKeyKey) == "" {
+		return invalidCredential("aws credential profile %q must set %s and %s",
+			profile, awsAccessKeyIDKey, awsSecretAccessKeyKey)
 	}
 	return nil
+}
+
+// awsProfileValue returns the value of key for profile. The file is loaded both
+// as a shared credentials file, where the profile section is "[name]", and as a
+// shared config file, where it is "[profile name]"; the credentials file wins.
+func awsProfileValue(sections map[string]map[string]string, profile, key string) string {
+	if value, found := sections[profile][key]; found {
+		return value
+	}
+	return sections["profile "+profile][key]
 }
 
 // awsProfileSection returns the content between the brackets of a section
@@ -179,22 +223,23 @@ func awsProfileSection(line string) (string, bool) {
 	return strings.TrimSpace(header[1 : len(header)-1]), true
 }
 
-// validateAWSProfileSection allows "[default]", "[name]" and "[profile name]".
-func validateAWSProfileSection(section string) error {
+// awsProfileSectionName allows "[default]", "[name]" and "[profile name]" and
+// returns the section name the AWS SDK uses for them.
+func awsProfileSectionName(section string) (string, error) {
 	fields := strings.FieldsFunc(section, func(r rune) bool { return r == ' ' || r == '\t' })
 	switch {
 	case len(fields) == 1:
-		return nil
+		return fields[0], nil
 	case len(fields) == 2 && fields[0] == "profile":
-		return nil
+		return "profile " + fields[1], nil
 	default:
-		return fmt.Errorf("section [%s] is not allowed; only profile sections are supported", section)
+		return "", fmt.Errorf("section [%s] is not allowed; only profile sections are supported", section)
 	}
 }
 
-// awsPropertyKey extracts the key of a property line the same way the AWS SDK
-// does, returning it in lower case.
-func awsPropertyKey(line string) (string, bool) {
+// awsProperty extracts the key and value of a property line the same way the
+// AWS SDK does, returning the key in lower case.
+func awsProperty(line string) (key, value string, ok bool) {
 	trimmed := line
 	for _, marker := range []string{" #", " ;", "\t#", "\t;"} {
 		trimmed, _, _ = strings.Cut(trimmed, marker)
@@ -207,32 +252,48 @@ func awsPropertyKey(line string) (string, bool) {
 	if equalsIndex == -1 || (colonIndex != -1 && colonIndex < equalsIndex) {
 		separator = ":"
 	}
-	key, _, found := strings.Cut(trimmed, separator)
-	key = strings.TrimSpace(key)
-	if !found || key == "" {
-		return "", false
+	rawKey, rawValue, found := strings.Cut(trimmed, separator)
+	rawKey = strings.TrimSpace(rawKey)
+	if !found || rawKey == "" {
+		return "", "", false
 	}
-	return strings.ToLower(key), true
+	return strings.ToLower(rawKey), unquoteAWSValue(strings.TrimSpace(rawValue)), true
+}
+
+// unquoteAWSValue removes one pair of matching outer quotes, like the AWS SDK.
+func unquoteAWSValue(value string) string {
+	if len(value) >= 2 &&
+		((value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'')) {
+		return value[1 : len(value)-1]
+	}
+	return value
 }
 
 // validateAzureCredential accepts a Velero Azure credential file containing
 // only known static credential entries, plus the entry named by the
-// storageAccountKeyEnvVar BSL config, if set.
+// storageAccountKeyEnvVar BSL config, if set. It also requires static
+// authentication material: either the storage account key named by
+// storageAccountKeyEnvVar, or a complete service principal. Without one of
+// them Velero falls back to workload or managed identity, which is the pod's
+// own cloud identity.
 //
 // It follows Velero's dotenv parser: lines are trimmed, "#" starts a comment
-// outside quotes, an optional "export " prefix is ignored and keys are
-// separated from values by "=" or ":".
+// outside quotes, an optional "export " prefix is ignored, keys are separated
+// from values by "=" or ":" and the last assignment of a key wins.
 func validateAzureCredential(data []byte, bslConfig map[string]string) error {
 	allowed := make(map[string]struct{}, len(allowedAzureCredentialKeys)+1)
 	for key := range allowedAzureCredentialKeys {
 		allowed[key] = struct{}{}
 	}
-	if name := bslConfig[azureStorageAccountKeyEnvVarConfig]; name != "" {
-		if _, denied := deniedAzureCredentialKeys[name]; denied {
-			return invalidCredential("spec.config.%s can not be %q", azureStorageAccountKeyEnvVarConfig, name)
+	storageAccountKeyName := bslConfig[azureStorageAccountKeyEnvVarConfig]
+	if storageAccountKeyName != "" {
+		if _, denied := deniedAzureCredentialKeys[storageAccountKeyName]; denied {
+			return invalidCredential("spec.config.%s can not be %q", azureStorageAccountKeyEnvVarConfig, storageAccountKeyName)
 		}
-		allowed[name] = struct{}{}
+		allowed[storageAccountKeyName] = struct{}{}
 	}
+
+	values := map[string]string{}
 
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	lineNumber := 0
@@ -242,7 +303,7 @@ func validateAzureCredential(data []byte, bslConfig map[string]string) error {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		key, ok := dotenvKey(stripDotenvInlineComment(line))
+		key, value, ok := dotenvKeyValue(stripDotenvInlineComment(line))
 		if !ok {
 			return invalidCredential("azure credential line %d: unrecognized content", lineNumber)
 		}
@@ -253,9 +314,19 @@ func validateAzureCredential(data []byte, bslConfig map[string]string) error {
 			return invalidCredential("azure credential line %d: key %q is not allowed; allowed keys are %s",
 				lineNumber, key, sortedKeys(allowed))
 		}
+		values[key] = value
 	}
 	if err := scanner.Err(); err != nil {
 		return invalidCredential("azure credential could not be read: %v", err)
+	}
+
+	hasStorageAccountKey := storageAccountKeyName != "" && values[storageAccountKeyName] != ""
+	hasServicePrincipal := values[azureTenantIDKey] != "" && values[azureClientIDKey] != "" &&
+		(values[azureClientSecretKey] != "" || values[azureClientCertificateKey] != "")
+	if !hasStorageAccountKey && !hasServicePrincipal {
+		return invalidCredential("azure credential must set the storage account key named by spec.config.%s, "+
+			"or %s, %s and either %s or %s",
+			azureStorageAccountKeyEnvVarConfig, azureTenantIDKey, azureClientIDKey, azureClientSecretKey, azureClientCertificateKey)
 	}
 	return nil
 }
@@ -283,9 +354,9 @@ func stripDotenvInlineComment(line string) string {
 	return line
 }
 
-// dotenvKey extracts the key of a dotenv line the same way Velero's dotenv
-// parser does.
-func dotenvKey(line string) (string, bool) {
+// dotenvKeyValue extracts the key and value of a dotenv line the same way
+// Velero's dotenv parser does.
+func dotenvKeyValue(line string) (key, value string, ok bool) {
 	if strings.HasPrefix(line, "export ") {
 		line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
 	}
@@ -295,10 +366,31 @@ func dotenvKey(line string) (string, bool) {
 		separator = colon
 	}
 	if separator == -1 {
-		return "", false
+		return "", "", false
 	}
-	key := strings.TrimSpace(line[:separator])
-	return key, key != ""
+	key = strings.TrimSpace(line[:separator])
+	if key == "" {
+		return "", "", false
+	}
+	return key, dotenvValue(strings.TrimSpace(line[separator+1:])), true
+}
+
+// dotenvValue unquotes a dotenv value the same way Velero's dotenv parser does.
+func dotenvValue(value string) string {
+	if len(value) >= 2 {
+		if strings.HasPrefix(value, `"`) && strings.HasSuffix(value, `"`) {
+			unquoted := strings.TrimSuffix(strings.TrimPrefix(value, `"`), `"`)
+			unquoted = strings.ReplaceAll(unquoted, `\n`, "\n")
+			unquoted = strings.ReplaceAll(unquoted, `\r`, "\r")
+			unquoted = strings.ReplaceAll(unquoted, `\\`, `\`)
+			unquoted = strings.ReplaceAll(unquoted, `\"`, `"`)
+			return unquoted
+		}
+		if strings.HasPrefix(value, "'") && strings.HasSuffix(value, "'") {
+			return strings.TrimSuffix(strings.TrimPrefix(value, "'"), "'")
+		}
+	}
+	return value
 }
 
 // validateGCPCredential accepts only GCP service account key files.
