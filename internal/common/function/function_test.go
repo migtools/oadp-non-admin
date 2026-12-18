@@ -2215,3 +2215,40 @@ func TestGetRestoreQueueInfo(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateBslSpecUsesEnforcedProviderAndConfig(t *testing.T) {
+	fakeScheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(fakeScheme); err != nil {
+		t.Fatalf("Failed to register corev1 type: %v", err)
+	}
+	// The NonAdminBackupStorageLocation sets neither provider nor config; both come from the
+	// administrator's enforced spec, as they do for the Velero BackupStorageLocation.
+	nonAdminBsl := &nacv1alpha1.NonAdminBackupStorageLocation{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test-namespace-enforced"},
+		Spec: nacv1alpha1.NonAdminBackupStorageLocationSpec{
+			BackupStorageLocationSpec: &velerov1.BackupStorageLocationSpec{
+				Credential: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "azure-secret"},
+					Key:                  key,
+				},
+			},
+		},
+	}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "azure-secret", Namespace: "test-namespace-enforced"},
+		Data:       map[string][]byte{key: []byte("AZURE_STORAGE_ACCOUNT_ACCESS_KEY=storage-key\n")},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(secret).Build()
+
+	enforced := &oadpv1alpha1.EnforceBackupStorageLocationSpec{
+		Provider: "azure",
+		Config:   map[string]string{"storageAccountKeyEnvVar": "AZURE_STORAGE_ACCOUNT_ACCESS_KEY"},
+	}
+	if err := ValidateBslSpec(context.Background(), fakeClient, nonAdminBsl, enforced, 2*time.Minute, nil); err != nil {
+		t.Errorf("expected the enforced provider and config to be used, got: %v", err)
+	}
+
+	if err := ValidateBslSpec(context.Background(), fakeClient, nonAdminBsl, &oadpv1alpha1.EnforceBackupStorageLocationSpec{}, 2*time.Minute, nil); err == nil {
+		t.Errorf("expected an error without a provider")
+	}
+}

@@ -142,6 +142,69 @@ func TestValidateNonAdminBslCredential(t *testing.T) {
 			data:      `[default]\naws_access_key_id = AKIA\ncredential_process = /bin/sh -c id`,
 			wantError: true,
 		},
+		// AWS: the selected profile must provide static keys
+		{
+			name:      "aws region only",
+			provider:  "aws",
+			data:      "[default]\nregion = us-east-1\n",
+			wantError: true,
+		},
+		{
+			name:      "aws empty access key",
+			provider:  "aws",
+			data:      "[default]\naws_access_key_id =\naws_secret_access_key = secret\n",
+			wantError: true,
+		},
+		{
+			name:      "aws quoted empty secret key",
+			provider:  "aws",
+			data:      "[default]\naws_access_key_id = AKIA\naws_secret_access_key = \"\"\n",
+			wantError: true,
+		},
+		{
+			name:      "aws later assignment clears the secret key",
+			provider:  "aws",
+			data:      "[default]\naws_access_key_id = AKIA\naws_secret_access_key = secret\n[default]\naws_secret_access_key =\n",
+			wantError: true,
+		},
+		{
+			name:      "aws keys only in another profile",
+			provider:  "aws",
+			data:      "[profile other]\naws_access_key_id = AKIA\naws_secret_access_key = secret\n",
+			wantError: true,
+		},
+		{
+			name:      "aws keys outside of any section",
+			provider:  "aws",
+			data:      "aws_access_key_id = AKIA\naws_secret_access_key = secret\n",
+			wantError: true,
+		},
+		{
+			name:     "aws profile selected by config, credentials file form",
+			provider: "aws",
+			config:   map[string]string{"profile": "backup"},
+			data:     "[backup]\naws_access_key_id = AKIA\naws_secret_access_key = secret\n",
+		},
+		{
+			name:     "aws profile selected by config, config file form",
+			provider: "aws",
+			config:   map[string]string{"profile": "backup"},
+			data:     "[profile backup]\naws_access_key_id = AKIA\naws_secret_access_key = secret\n",
+		},
+		{
+			name:      "aws profile selected by config is missing",
+			provider:  "aws",
+			config:    map[string]string{"profile": "backup"},
+			data:      "[default]\naws_access_key_id = AKIA\naws_secret_access_key = secret\n",
+			wantError: true,
+		},
+		{
+			name:      "aws credentials file form overrides config file form",
+			provider:  "aws",
+			config:    map[string]string{"profile": "backup"},
+			data:      "[profile backup]\naws_access_key_id = AKIA\naws_secret_access_key = secret\n[backup]\naws_secret_access_key =\n",
+			wantError: true,
+		},
 		// GCP
 		{
 			name:     "gcp service account",
@@ -218,6 +281,49 @@ func TestValidateNonAdminBslCredential(t *testing.T) {
 			name:      "azure unrecognized line",
 			provider:  "azure",
 			data:      "AZURE_TENANT_ID=t\njust some text\n",
+			wantError: true,
+		},
+		// Azure: static authentication material is required
+		{
+			name:      "azure client id only",
+			provider:  "azure",
+			data:      "AZURE_CLIENT_ID=non-admin-selected-identity\nAZURE_SUBSCRIPTION_ID=s\n",
+			wantError: true,
+		},
+		{
+			name:      "azure tenant and client id without secret or certificate",
+			provider:  "azure",
+			data:      "AZURE_TENANT_ID=t\nAZURE_CLIENT_ID=c\n",
+			wantError: true,
+		},
+		{
+			name:      "azure client secret cleared by a later assignment",
+			provider:  "azure",
+			data:      "AZURE_TENANT_ID=t\nAZURE_CLIENT_ID=c\nAZURE_CLIENT_SECRET=x\nAZURE_CLIENT_SECRET=\n",
+			wantError: true,
+		},
+		{
+			name:      "azure quoted empty client secret",
+			provider:  "azure",
+			data:      "AZURE_TENANT_ID=t\nAZURE_CLIENT_ID=c\nAZURE_CLIENT_SECRET=\"\"\n",
+			wantError: true,
+		},
+		{
+			name:     "azure client certificate",
+			provider: "azure",
+			data:     "AZURE_TENANT_ID=t\nAZURE_CLIENT_ID=c\nAZURE_CLIENT_CERTIFICATE=cert\n",
+		},
+		{
+			name:      "azure storage account key named but empty",
+			provider:  "azure",
+			config:    map[string]string{"storageAccountKeyEnvVar": "AZURE_STORAGE_ACCOUNT_ACCESS_KEY"},
+			data:      "AZURE_STORAGE_ACCOUNT_ACCESS_KEY=\nAZURE_CLOUD_NAME=AzurePublicCloud\n",
+			wantError: true,
+		},
+		{
+			name:      "azure storage key without storageAccountKeyEnvVar",
+			provider:  "azure",
+			data:      "AZURE_STORAGE_KEY=key\n",
 			wantError: true,
 		},
 		// Other providers

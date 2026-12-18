@@ -230,13 +230,9 @@ func (r *NonAdminBackupStorageLocationReconciler) Reconcile(ctx context.Context,
 }
 
 // SetupWithManager sets up the controller with the Manager.
-// Note: Adding Secret Watch within the namespace is being considered.
-// Challenges with Secret Watch:
-//   - Secret updates without NaBSL object updates would be missed
-//   - One secret can be used by multiple NaBSL objects
-//   - Would need to add VeleroBackupStorageLocation UUID labels/annotations
-//     to ensure correct Secret-to-NaBSL mapping or get all the NaBSL objects and check
-//     if that particular secret is being used by any of them.
+// Secret create events and Secret updates that change the data enqueue every
+// NonAdminBackupStorageLocation in the namespace that references the Secret, so
+// credential changes are validated and synced without waiting for another event.
 func (r *NonAdminBackupStorageLocationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&nacv1alpha1.NonAdminBackupStorageLocation{}).
@@ -790,11 +786,8 @@ func (r *NonAdminBackupStorageLocationReconciler) syncSecrets(ctx context.Contex
 		logger.Error(err, "Failed to sync secret")
 		return false, reconcile.TerminalError(err)
 	}
-	if err := function.ValidateNonAdminBslCredential(
-		nabsl.Spec.BackupStorageLocationSpec.Provider,
-		nabsl.Spec.BackupStorageLocationSpec.Config,
-		credentialData,
-	); err != nil {
+	provider, config := function.EffectiveBslProviderAndConfig(nabsl.Spec.BackupStorageLocationSpec, r.EnforcedBslSpec)
+	if err := function.ValidateNonAdminBslCredential(provider, config, credentialData); err != nil {
 		logger.Error(err, "Refusing to sync secret")
 		if removeErr := r.removeSyncedSecretForInvalidCredential(ctx, logger, nabsl); removeErr != nil {
 			return false, removeErr
@@ -813,6 +806,17 @@ func (r *NonAdminBackupStorageLocationReconciler) syncSecrets(ctx context.Contex
 	if err != nil {
 		logger.Error(err, findSingleVBSLSecretError, constant.UUIDString, veleroObjectsNACUUID)
 		return false, err
+	}
+
+	// The synced secret only holds the credential key, so it is always Opaque. A copy of another
+	// type can not be changed in place, as the secret type is immutable, so recreate it.
+	if veleroBslSecret != nil && veleroBslSecret.Type != corev1.SecretTypeOpaque {
+		logger.Info("Recreating Velero BSL Secret as Opaque", "type", veleroBslSecret.Type)
+		if deleteErr := r.Delete(ctx, veleroBslSecret); deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
+			logger.Error(deleteErr, "Failed to delete Velero BSL Secret")
+			return false, deleteErr
+		}
+		veleroBslSecret = nil
 	}
 
 	if veleroBslSecret == nil {
@@ -834,7 +838,7 @@ func (r *NonAdminBackupStorageLocationReconciler) syncSecrets(ctx context.Contex
 		// nac specific labels or annotations on the source secret
 
 		// Sync only the validated credential key
-		veleroBslSecret.Type = sourceNaBSLSecret.Type
+		veleroBslSecret.Type = corev1.SecretTypeOpaque
 		veleroBslSecret.Data = map[string][]byte{credentialKey: credentialData}
 		return nil
 	})

@@ -39,9 +39,21 @@ type NonAdminBslSecretHandler struct {
 // Create event handler
 func (h NonAdminBslSecretHandler) Create(ctx context.Context, evt event.CreateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 	// Create event handler for the Secret object
-	logger := function.GetLogger(ctx, evt.Object, "NonAdminBslSecretHandler")
+	h.enqueueReferencingNaBSLs(ctx, evt.Object, q)
+}
 
-	secret, ok := evt.Object.(*corev1.Secret)
+// Update event handler
+func (h NonAdminBslSecretHandler) Update(ctx context.Context, evt event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	// Update event handler for the Secret object
+	h.enqueueReferencingNaBSLs(ctx, evt.ObjectNew, q)
+}
+
+// enqueueReferencingNaBSLs enqueues the NonAdminBackupStorageLocations in the Secret namespace
+// that reference the Secret as their credential
+func (h NonAdminBslSecretHandler) enqueueReferencingNaBSLs(ctx context.Context, obj client.Object, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	logger := function.GetLogger(ctx, obj, "NonAdminBslSecretHandler")
+
+	secret, ok := obj.(*corev1.Secret)
 	if !ok {
 		logger.Error(nil, "Failed to cast event object to Secret")
 		return
@@ -54,19 +66,16 @@ func (h NonAdminBslSecretHandler) Create(ctx context.Context, evt event.CreateEv
 	}
 
 	for _, nabsl := range nabslList.Items {
-		if nabsl.Spec.BackupStorageLocationSpec.Credential.Name == secret.Name {
-			logger.V(1).Info("Matching NaBSL found", "NaBSL", nabsl.Name, "Secret", secret.Name)
-			q.Add(reconcile.Request{NamespacedName: types.NamespacedName{
-				Name:      nabsl.Name,
-				Namespace: nabsl.Namespace,
-			}})
+		bslSpec := nabsl.Spec.BackupStorageLocationSpec
+		if bslSpec == nil || bslSpec.Credential == nil || bslSpec.Credential.Name != secret.Name {
+			continue
 		}
+		logger.V(1).Info("Matching NaBSL found", "NaBSL", nabsl.Name, "Secret", secret.Name)
+		q.Add(reconcile.Request{NamespacedName: types.NamespacedName{
+			Name:      nabsl.Name,
+			Namespace: nabsl.Namespace,
+		}})
 	}
-}
-
-// Update event handler
-func (NonAdminBslSecretHandler) Update(_ context.Context, _ event.UpdateEvent, _ workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-	// Update event handler for the Secret object
 }
 
 // Delete event handler
