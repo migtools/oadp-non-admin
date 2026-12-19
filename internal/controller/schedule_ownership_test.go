@@ -333,3 +333,40 @@ func TestScheduleChildNotReapedPreCreatedOnCacheMiss(t *testing.T) {
 		t.Fatal("pre-Created child must not be reaped when the backup is only missing from cache")
 	}
 }
+
+// TestScheduleChildNotReapedWhenSyncLabelMismatchesName proves a NonAdminBackup that carries the
+// nas-origin-nacuuid label but whose nab-synced-from-nacuuid label does not equal its own name (for
+// example a tenant copied a schedule child manifest under a new name) is NOT reaped, even when no
+// backing Velero Backup exists.
+func TestScheduleChildNotReapedWhenSyncLabelMismatchesName(t *testing.T) {
+	ctx := context.Background()
+	scheme := ownershipTestScheme(t)
+	nab := &nacv1alpha1.NonAdminBackup{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "user-copy",
+			Namespace:  "tenant-a",
+			Finalizers: []string{constant.NabFinalizerName},
+			Labels: map[string]string{
+				constant.NabSyncLabel:          "sched-uuid-20260915020000", // != nab.Name
+				constant.NasOriginNACUUIDLabel: "sched-uuid",
+			},
+		},
+		Status: nacv1alpha1.NonAdminBackupStatus{
+			VeleroBackup: &nacv1alpha1.VeleroBackup{NACUUID: "sched-uuid-20260915020000"},
+		},
+	}
+	client := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(nab).WithObjects(nab).Build()
+	reconciler := &NonAdminBackupReconciler{Client: client, APIReader: client, Scheme: scheme, OADPNamespace: "openshift-adp"}
+
+	_, err := reconciler.createVeleroBackupAndSyncWithNonAdminBackup(ctx, logr.Discard(), nab.DeepCopy())
+	if err == nil {
+		t.Fatal("expected a terminal error, not a reap, for a copied manifest whose sync label != name")
+	}
+	actual := &nacv1alpha1.NonAdminBackup{}
+	if err := client.Get(ctx, types.NamespacedName{Name: nab.Name, Namespace: nab.Namespace}, actual); err != nil {
+		t.Fatalf("get nab: %v", err)
+	}
+	if !actual.DeletionTimestamp.IsZero() {
+		t.Fatal("a NonAdminBackup whose sync label does not match its name must not be reaped")
+	}
+}

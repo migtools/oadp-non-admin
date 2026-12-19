@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	ctrlhandler "sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	ctrlpredicate "sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -155,12 +156,16 @@ func (r *NonAdminScheduleReconciler) reconcileDeletion(ctx context.Context, nas 
 		veleroSchedule := &velerov1.Schedule{}
 		err := r.Get(ctx, types.NamespacedName{Namespace: r.OADPNamespace, Name: nas.Status.VeleroSchedule.Name}, veleroSchedule)
 		if err == nil {
-			if err = r.Delete(ctx, veleroSchedule); err != nil {
-				return ctrl.Result{}, err
+			// Only delete a backing Schedule this NonAdminSchedule owns, matching the ownership check
+			// the create/update and pause paths perform. If it is not ours, fall through and just
+			// remove the finalizer.
+			if veleroSchedule.Labels[constant.NasOriginNACUUIDLabel] == nas.Status.VeleroSchedule.NACUUID {
+				if err = r.Delete(ctx, veleroSchedule); err != nil {
+					return ctrl.Result{}, err
+				}
+				return ctrl.Result{Requeue: true}, nil
 			}
-			return ctrl.Result{Requeue: true}, nil
-		}
-		if !apierrors.IsNotFound(err) {
+		} else if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, err
 		}
 	}
@@ -266,6 +271,13 @@ func (r *NonAdminScheduleReconciler) scheduleTemplate(ctx context.Context, nas *
 		nabsl := &nacv1alpha1.NonAdminBackupStorageLocation{}
 		if err := r.Get(ctx, types.NamespacedName{Namespace: nas.Namespace, Name: template.StorageLocation}, nabsl); err != nil {
 			return nil, err
+		}
+		// The storage location can be an enforced value merged above, which ValidateBackupSpec did
+		// not check, so guard against a NABSL that has not been reconciled yet instead of
+		// dereferencing a nil status. The rejection path pauses and requeues, so the schedule
+		// recovers once the NABSL becomes ready.
+		if nabsl.Status.VeleroBackupStorageLocation == nil || nabsl.Status.VeleroBackupStorageLocation.Name == constant.EmptyString {
+			return nil, fmt.Errorf("NonAdminBackupStorageLocation %q is not ready: no backing VeleroBackupStorageLocation yet", template.StorageLocation)
 		}
 		template.StorageLocation = nabsl.Status.VeleroBackupStorageLocation.Name
 	}
@@ -411,12 +423,35 @@ func (r *NonAdminScheduleReconciler) deleteExpiredGeneratedBackups(ctx context.C
 			continue
 		}
 		if child.DeletionTimestamp.IsZero() {
+			// Confirm with an uncached read that the backing Backup is really gone before deleting
+			// the child, so a cache miss cannot reap a child whose Backup still exists (which would
+			// also delete the live backing Backup through the NAB deletion path). This mirrors the
+			// confirmation the NAB-side reap performs.
+			absent, err := r.backingBackupAbsent(ctx, backupName)
+			if err != nil {
+				return err
+			}
+			if !absent {
+				continue
+			}
 			if err := r.Delete(ctx, child); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// backingBackupAbsent confirms via the uncached reader that no generated Velero Backup with the
+// given per-run NACUUID remains in the OADP namespace.
+func (r *NonAdminScheduleReconciler) backingBackupAbsent(ctx context.Context, backupNACUUID string) (bool, error) {
+	backups := &velerov1.BackupList{}
+	if err := r.APIReader.List(ctx, backups, client.InNamespace(r.OADPNamespace), client.MatchingLabels{
+		constant.NabOriginNACUUIDLabel: backupNACUUID,
+	}); err != nil {
+		return false, err
+	}
+	return len(backups.Items) == 0, nil
 }
 
 func isGeneratedScheduleChild(child *nacv1alpha1.NonAdminBackup, backupName string) bool {
@@ -450,7 +485,13 @@ func (r *NonAdminScheduleReconciler) syncGeneratedBackup(ctx context.Context, na
 	err := r.Get(ctx, types.NamespacedName{Namespace: nas.Namespace, Name: backup.Name}, child)
 	if err == nil {
 		if child.Labels[constant.NabSyncLabel] != backup.Name {
-			return fmt.Errorf("NonAdminBackup %s/%s conflicts with generated backup", nas.Namespace, backup.Name)
+			// A NonAdminBackup already occupies this generated backup's name but was not created by
+			// this schedule sync (for example a tenant created one at the predictable generated
+			// name). Skip this run's child instead of returning an error, which would abort the
+			// whole sync loop and wedge the schedule for every later run.
+			log.FromContext(ctx).Info("skipping schedule child: name already used by a non-synced NonAdminBackup",
+				constant.NamespaceString, nas.Namespace, constant.NameString, backup.Name)
+			return nil
 		}
 		return nil
 	}

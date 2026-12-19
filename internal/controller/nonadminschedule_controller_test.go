@@ -241,7 +241,7 @@ func TestNonAdminScheduleDeletesExpiredGeneratedChild(t *testing.T) {
 		},
 	}
 	client := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(nas, child).WithObjects(nas, child).Build()
-	reconciler := &NonAdminScheduleReconciler{Client: client, Scheme: scheme, OADPNamespace: "openshift-adp"}
+	reconciler := &NonAdminScheduleReconciler{Client: client, APIReader: client, Scheme: scheme, OADPNamespace: "openshift-adp"}
 
 	if _, err := reconciler.syncGeneratedBackups(ctx, nas, &velerov1.Schedule{ObjectMeta: metav1.ObjectMeta{Name: "schedule-uuid"}}); err != nil {
 		t.Fatalf("sync generated backups: %v", err)
@@ -272,7 +272,7 @@ func TestNonAdminScheduleDoesNotDeleteUnverifiedChild(t *testing.T) {
 		},
 	}
 	client := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(nas, child).WithObjects(nas, child).Build()
-	reconciler := &NonAdminScheduleReconciler{Client: client, Scheme: scheme, OADPNamespace: "openshift-adp"}
+	reconciler := &NonAdminScheduleReconciler{Client: client, APIReader: client, Scheme: scheme, OADPNamespace: "openshift-adp"}
 
 	if _, err := reconciler.syncGeneratedBackups(ctx, nas, &velerov1.Schedule{ObjectMeta: metav1.ObjectMeta{Name: "schedule-uuid"}}); err != nil {
 		t.Fatalf("sync generated backups: %v", err)
@@ -619,5 +619,73 @@ func TestNonAdminScheduleDeletionDrainsGeneratedBackups(t *testing.T) {
 	}
 	if err := client.Get(ctx, types.NamespacedName{Name: "nightly", Namespace: "tenant-a"}, &nacv1alpha1.NonAdminSchedule{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected the finalizer to be removed after draining, got: %v", err)
+	}
+}
+
+func TestScheduleTemplateRejectsUnreadyEnforcedNABSL(t *testing.T) {
+	ctx := context.Background()
+	scheme := scheduleTestScheme(t)
+	// Admin-enforced storageLocation points at a NABSL that exists but is not reconciled yet
+	// (Status.VeleroBackupStorageLocation is nil). This must be rejected, not panic.
+	nabsl := &nacv1alpha1.NonAdminBackupStorageLocation{
+		ObjectMeta: metav1.ObjectMeta{Name: "enforced-bsl", Namespace: "tenant-a"},
+	}
+	nas := &nacv1alpha1.NonAdminSchedule{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "tenant-a"},
+		Spec: nacv1alpha1.NonAdminScheduleSpec{
+			Schedule: "0 2 * * *",
+			Template: nacv1alpha1.NonAdminScheduleTemplate{BackupSpec: &velerov1.BackupSpec{}},
+		},
+	}
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(nabsl).Build()
+	reconciler := &NonAdminScheduleReconciler{
+		Client:             client,
+		Scheme:             scheme,
+		OADPNamespace:      "openshift-adp",
+		EnforcedBackupSpec: &velerov1.BackupSpec{StorageLocation: "enforced-bsl"},
+	}
+
+	if _, err := reconciler.scheduleTemplate(ctx, nas); err == nil {
+		t.Fatal("expected rejection when the enforced NABSL has no backing VeleroBackupStorageLocation yet")
+	}
+}
+
+func TestScheduleSyncSkipsSquattedChildName(t *testing.T) {
+	ctx := context.Background()
+	scheme := scheduleTestScheme(t)
+	nas := &nacv1alpha1.NonAdminSchedule{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "tenant-a"},
+		Spec: nacv1alpha1.NonAdminScheduleSpec{
+			Template: nacv1alpha1.NonAdminScheduleTemplate{BackupSpec: &velerov1.BackupSpec{}},
+		},
+		Status: nacv1alpha1.NonAdminScheduleStatus{
+			VeleroSchedule: &nacv1alpha1.VeleroSchedule{NACUUID: "schedule-uuid", Name: "schedule-uuid", Namespace: "openshift-adp"},
+		},
+	}
+	backup := &velerov1.Backup{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "schedule-uuid-20260915020000",
+			Namespace: "openshift-adp",
+			Labels: map[string]string{
+				velerov1.ScheduleNameLabel:     "schedule-uuid",
+				constant.NasOriginNACUUIDLabel: "schedule-uuid",
+			},
+			Annotations: scheduleAnnotations(nas),
+		},
+	}
+	// A tenant-created NAB squats the predictable generated-backup name (not a schedule sync child).
+	squatter := &nacv1alpha1.NonAdminBackup{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "schedule-uuid-20260915020000",
+			Namespace: "tenant-a",
+			Labels:    map[string]string{constant.NabSyncLabel: "someone-else"},
+		},
+	}
+	client := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(nas).WithObjects(nas, backup, squatter).Build()
+	reconciler := &NonAdminScheduleReconciler{Client: client, APIReader: client, Scheme: scheme, OADPNamespace: "openshift-adp"}
+
+	// Must not error: the squatted name is skipped so the sync loop is not wedged.
+	if _, err := reconciler.syncGeneratedBackups(ctx, nas, &velerov1.Schedule{ObjectMeta: metav1.ObjectMeta{Name: "schedule-uuid"}}); err != nil {
+		t.Fatalf("expected squatted child name to be skipped, got error: %v", err)
 	}
 }

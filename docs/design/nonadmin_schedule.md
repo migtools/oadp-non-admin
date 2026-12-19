@@ -166,6 +166,10 @@ Three cleanup paths exist and must not overlap:
 - A tenant removes a run. Setting `spec.deleteBackup: true` on a child NAB routes through the NAB delete-backup path, which creates a Velero `DeleteBackupRequest` and removes the backup data from object storage. Plain deletion of a child NAB only removes the `NonAdminBackup` and its Velero `Backup` object; the data in object storage is not deleted and persists until the backup TTL expires.
 - The garbage collector does not participate, by the ownership rule above.
 
+Because both the synchronizer and the garbage collector skip schedule generated backups, a backup that never gets a child NAB has no reaper.
+This is only reachable in a narrow race: Velero's schedule controller submits a run from a stale Schedule cache just after the deletion drain's uncached list but before the backing Schedule is gone, leaving a Backup with no NonAdminBackup and no surviving NonAdminSchedule.
+Such a backup is cleaned up by its Velero TTL, so schedule templates should set `ttl`; a run left without a TTL in this race would persist until an administrator removes it.
+
 ## Alternatives Considered
 
 - Let the periodic synchronizer create schedule child NABs as a fallback. Rejected: it needs a matching grace in the GC and must also stamp the NAS reap label, which adds moving parts and keeps a destructive race surface.
