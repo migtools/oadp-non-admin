@@ -656,7 +656,13 @@ func (r *NonAdminBackupReconciler) createVeleroBackupAndSyncWithNonAdminBackup(c
 		// (it may already be deleted) and does not rely on the garbage collector, which skips
 		// schedule generated backups. Requiring the Created phase confirms the child synced at
 		// least once, so a transient cache miss cannot trigger a spurious deletion.
+		// Only reap a genuine schedule child: one whose sync label equals its own name (the schedule
+		// controller names each child after its backing Backup). This excludes a NonAdminBackup a
+		// tenant created by copying a schedule child manifest under a new name, which must follow the
+		// normal sync path rather than be deleted. It also keeps the uncached confirmation below
+		// meaningful, since veleroBackupNACUUID then equals the real backing Backup's label value.
 		if function.CheckLabelAnnotationValueIsValid(nab.Labels, constant.NasOriginNACUUIDLabel) &&
+			nab.Labels[constant.NabSyncLabel] == nab.Name &&
 			nab.DeletionTimestamp.IsZero() {
 			// A child that reached Created synced at least once, so a cached miss now means the
 			// backing Backup was really deleted. A child that never reached Created could instead
