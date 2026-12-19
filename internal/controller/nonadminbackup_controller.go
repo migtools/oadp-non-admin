@@ -51,6 +51,9 @@ import (
 // NonAdminBackupReconciler reconciles a NonAdminBackup object
 type NonAdminBackupReconciler struct {
 	client.Client
+	// APIReader is an uncached reader used to confirm a backing Velero Backup is truly gone
+	// (versus a transient cache miss) before reaping a not-yet-synced schedule child.
+	APIReader          client.Reader
 	Scheme             *runtime.Scheme
 	EnforcedBackupSpec *velerov1.BackupSpec
 	OADPNamespace      string
@@ -69,6 +72,7 @@ const (
 var (
 	alwaysExcludedNamespacedResources = []string{
 		nacv1alpha1.NonAdminBackups,
+		nacv1alpha1.NonAdminSchedules,
 		nacv1alpha1.NonAdminRestores,
 		nacv1alpha1.NonAdminBackupStorageLocations,
 	}
@@ -646,6 +650,41 @@ func (r *NonAdminBackupReconciler) createVeleroBackupAndSyncWithNonAdminBackup(c
 	}
 
 	if veleroBackup == nil {
+		// A schedule generated child NonAdminBackup mirrors a backing Velero Backup that it never
+		// creates. Once Velero removes that Backup at TTL expiry, the child has nothing left to
+		// mirror. Reap it here so cleanup does not depend on the NonAdminSchedule still existing
+		// (it may already be deleted) and does not rely on the garbage collector, which skips
+		// schedule generated backups. Requiring the Created phase confirms the child synced at
+		// least once, so a transient cache miss cannot trigger a spurious deletion.
+		// Only reap a genuine schedule child: one whose sync label equals its own name (the schedule
+		// controller names each child after its backing Backup). This excludes a NonAdminBackup a
+		// tenant created by copying a schedule child manifest under a new name, which must follow the
+		// normal sync path rather than be deleted. It also keeps the uncached confirmation below
+		// meaningful, since veleroBackupNACUUID then equals the real backing Backup's label value.
+		if function.CheckLabelAnnotationValueIsValid(nab.Labels, constant.NasOriginNACUUIDLabel) &&
+			nab.Labels[constant.NabSyncLabel] == nab.Name &&
+			nab.DeletionTimestamp.IsZero() {
+			// A child that reached Created synced at least once, so a cached miss now means the
+			// backing Backup was really deleted. A child that never reached Created could instead
+			// be a transient cache miss during initial sync, so confirm the deletion with an
+			// uncached read before reaping it.
+			confirmedGone := nab.Status.Phase == nacv1alpha1.NonAdminPhaseCreated
+			if !confirmedGone {
+				liveBackups := &velerov1.BackupList{}
+				if listErr := r.APIReader.List(ctx, liveBackups, client.InNamespace(r.OADPNamespace),
+					client.MatchingLabels{constant.NabOriginNACUUIDLabel: veleroBackupNACUUID}); listErr != nil {
+					return false, listErr
+				}
+				confirmedGone = len(liveBackups.Items) == 0
+			}
+			if confirmedGone {
+				logger.Info("Backing Velero Backup for schedule generated NonAdminBackup no longer exists, deleting child", constant.UUIDString, veleroBackupNACUUID)
+				if err = r.Delete(ctx, nab); err != nil {
+					return false, err
+				}
+				return true, nil
+			}
+		}
 		if function.CheckLabelAnnotationValueIsValid(nab.Labels, constant.NabSyncLabel) || nab.Status.Phase == nacv1alpha1.NonAdminPhaseCreated {
 			if function.CheckLabelAnnotationValueIsValid(nab.Labels, constant.NabSyncLabel) {
 				err = errors.New("related Velero Backup to be synced from does not exist")
