@@ -58,6 +58,8 @@ func (p CompositeNaBSLPredicate) Update(evt event.TypedUpdateEvent[client.Object
 		return p.VeleroBackupStorageLocationPredicate.Update(p.Context, evt)
 	case *nacv1alpha1.NonAdminBackupStorageLocationRequest:
 		return p.NonAdminBackupStorageLocationRequestPredicate.Update(p.Context, evt)
+	case *corev1.Secret:
+		return p.NonAdminBslSecretPredicate.Update(p.Context, evt)
 	default:
 		return false
 	}
