@@ -264,7 +264,7 @@ func TestValidateNonAdminBslCredential(t *testing.T) {
 		{
 			name:     "azure storage account key named by storageAccountKeyEnvVar",
 			provider: azureProviderName,
-			config:   map[string]string{"storageAccountKeyEnvVar": "AZURE_STORAGE_ACCOUNT_ACCESS_KEY"},
+			config:   map[string]string{azureStorageAccountKeyEnvVarConfig: "AZURE_STORAGE_ACCOUNT_ACCESS_KEY"},
 			data:     "AZURE_STORAGE_ACCOUNT_ACCESS_KEY=key\nAZURE_CLOUD_NAME=AzurePublicCloud\n",
 		},
 		{
@@ -276,7 +276,7 @@ func TestValidateNonAdminBslCredential(t *testing.T) {
 		{
 			name:      "azure storageAccountKeyEnvVar naming the certificate path key",
 			provider:  azureProviderName,
-			config:    map[string]string{"storageAccountKeyEnvVar": "AZURE_CLIENT_CERTIFICATE_PATH"},
+			config:    map[string]string{azureStorageAccountKeyEnvVarConfig: "AZURE_CLIENT_CERTIFICATE_PATH"},
 			data:      "AZURE_CLIENT_CERTIFICATE_PATH=/etc/hostname\n",
 			wantError: true,
 		},
@@ -325,7 +325,7 @@ func TestValidateNonAdminBslCredential(t *testing.T) {
 		{
 			name:      "azure storage account key named but empty",
 			provider:  azureProviderName,
-			config:    map[string]string{"storageAccountKeyEnvVar": "AZURE_STORAGE_ACCOUNT_ACCESS_KEY"},
+			config:    map[string]string{azureStorageAccountKeyEnvVarConfig: "AZURE_STORAGE_ACCOUNT_ACCESS_KEY"},
 			data:      "AZURE_STORAGE_ACCOUNT_ACCESS_KEY=\nAZURE_CLOUD_NAME=AzurePublicCloud\n",
 			wantError: true,
 		},
