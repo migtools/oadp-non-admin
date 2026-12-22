@@ -318,7 +318,30 @@ func ValidateBslSpec(ctx context.Context, clientInstance client.Client, nonAdmin
 		}
 		return fmt.Errorf("failed to get BSL credentials secret: %v", err)
 	}
-	return nil
+
+	credentialKey := nonAdminBsl.Spec.BackupStorageLocationSpec.Credential.Key
+	credentialData, found := secret.Data[credentialKey]
+	if !found {
+		return fmt.Errorf("BSL credentials secret %q does not contain key %q", secret.Name, credentialKey)
+	}
+	provider, config := EffectiveBslProviderAndConfig(nonAdminBsl.Spec.BackupStorageLocationSpec, enforcedBSLSpec)
+	return ValidateNonAdminBslCredential(provider, config, credentialData)
+}
+
+// EffectiveBslProviderAndConfig returns the provider and config the Velero BackupStorageLocation
+// is created with: the NonAdminBackupStorageLocation's own values, or the administrator's enforced
+// values for the ones it does not set.
+func EffectiveBslProviderAndConfig(bslSpec *velerov1.BackupStorageLocationSpec, enforcedBSLSpec *oadpv1alpha1.EnforceBackupStorageLocationSpec) (string, map[string]string) {
+	provider, config := bslSpec.Provider, bslSpec.Config
+	if enforcedBSLSpec != nil {
+		if provider == constant.EmptyString {
+			provider = enforcedBSLSpec.Provider
+		}
+		if config == nil {
+			config = enforcedBSLSpec.Config
+		}
+	}
+	return provider, config
 }
 
 func formatCredentialToString(credential *corev1.SecretKeySelector) string {
