@@ -62,6 +62,7 @@ const (
 	gcpProvider                   = "gcp"
 	awsProvider                   = "aws"
 	key                           = "key"
+	testAWSCredential             = "[default]\naws_access_key_id = AKIA\naws_secret_access_key = secret\n"
 	bucket                        = "bucket"
 	region                        = "region"
 	test                          = "test"
@@ -988,6 +989,7 @@ func TestValidateBslSpecEnforcedFields(t *testing.T) {
 				},
 				Spec: nacv1alpha1.NonAdminBackupStorageLocationSpec{
 					BackupStorageLocationSpec: &velerov1.BackupStorageLocationSpec{
+						Provider: "aws",
 						Credential: &corev1.SecretKeySelector{
 							LocalObjectReference: corev1.LocalObjectReference{
 								Name: "test-secret",
@@ -1016,6 +1018,7 @@ func TestValidateBslSpecEnforcedFields(t *testing.T) {
 						Name:      "test-secret",
 						Namespace: "self-service-namespace",
 					},
+					Data: map[string][]byte{"creds": []byte(testAWSCredential)},
 				},
 			}...).Build()
 
@@ -1138,6 +1141,7 @@ func TestValidateBslSpec(t *testing.T) {
 				},
 				Spec: nacv1alpha1.NonAdminBackupStorageLocationSpec{
 					BackupStorageLocationSpec: &velerov1.BackupStorageLocationSpec{
+						Provider: "aws",
 						Credential: &corev1.SecretKeySelector{
 							LocalObjectReference: corev1.LocalObjectReference{
 								Name: "test-secret-2",
@@ -1151,6 +1155,59 @@ func TestValidateBslSpec(t *testing.T) {
 			objects: []client.Object{
 				&corev1.Secret{
 					ObjectMeta: metav1.ObjectMeta{Name: "test-secret-2", Namespace: "test-namespace-2"},
+					Data:       map[string][]byte{key: []byte(testAWSCredential)},
+				},
+			},
+		},
+		{
+			name: "[invalid] secret does not contain the credential key",
+			nonAdminBsl: &nacv1alpha1.NonAdminBackupStorageLocation{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "test-namespace-3",
+				},
+				Spec: nacv1alpha1.NonAdminBackupStorageLocationSpec{
+					BackupStorageLocationSpec: &velerov1.BackupStorageLocationSpec{
+						Provider: "aws",
+						Credential: &corev1.SecretKeySelector{
+							LocalObjectReference: corev1.LocalObjectReference{
+								Name: "test-secret-3",
+							},
+							Key: key,
+						},
+					},
+				},
+			},
+			errorMessage: `BSL credentials secret "test-secret-3" does not contain key "key"`,
+			objects: []client.Object{
+				&corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-secret-3", Namespace: "test-namespace-3"},
+					Data:       map[string][]byte{"other": []byte(testAWSCredential)},
+				},
+			},
+		},
+		{
+			name: "[invalid] credential runs a command through credential_process",
+			nonAdminBsl: &nacv1alpha1.NonAdminBackupStorageLocation{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: "test-namespace-4",
+				},
+				Spec: nacv1alpha1.NonAdminBackupStorageLocationSpec{
+					BackupStorageLocationSpec: &velerov1.BackupStorageLocationSpec{
+						Provider: "aws",
+						Credential: &corev1.SecretKeySelector{
+							LocalObjectReference: corev1.LocalObjectReference{
+								Name: "test-secret-4",
+							},
+							Key: key,
+						},
+					},
+				},
+			},
+			errorMessage: `NonAdminBackupStorageLocation credential is not allowed: aws credential line 2: key "credential_process" is not allowed; allowed keys are aws_access_key_id, aws_secret_access_key, aws_session_token, region`,
+			objects: []client.Object{
+				&corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-secret-4", Namespace: "test-namespace-4"},
+					Data:       map[string][]byte{key: []byte("[default]\ncredential_process = /bin/sh -c id\n")},
 				},
 			},
 		},
@@ -2170,5 +2227,42 @@ func TestGetRestoreQueueInfo(t *testing.T) {
 			assert.NoError(t, err)
 			assert.Equal(t, tt.expectedQueue, queueInfo.EstimatedQueuePosition)
 		})
+	}
+}
+
+func TestValidateBslSpecUsesEnforcedProviderAndConfig(t *testing.T) {
+	fakeScheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(fakeScheme); err != nil {
+		t.Fatalf("Failed to register corev1 type: %v", err)
+	}
+	// The NonAdminBackupStorageLocation sets neither provider nor config; both come from the
+	// administrator's enforced spec, as they do for the Velero BackupStorageLocation.
+	nonAdminBsl := &nacv1alpha1.NonAdminBackupStorageLocation{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test-namespace-enforced"},
+		Spec: nacv1alpha1.NonAdminBackupStorageLocationSpec{
+			BackupStorageLocationSpec: &velerov1.BackupStorageLocationSpec{
+				Credential: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "azure-secret"},
+					Key:                  key,
+				},
+			},
+		},
+	}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "azure-secret", Namespace: "test-namespace-enforced"},
+		Data:       map[string][]byte{key: []byte("AZURE_STORAGE_ACCOUNT_ACCESS_KEY=storage-key\n")},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(secret).Build()
+
+	enforced := &oadpv1alpha1.EnforceBackupStorageLocationSpec{
+		Provider: "azure",
+		Config:   map[string]string{"storageAccountKeyEnvVar": "AZURE_STORAGE_ACCOUNT_ACCESS_KEY"},
+	}
+	if err := ValidateBslSpec(context.Background(), fakeClient, nonAdminBsl, enforced, 2*time.Minute, nil); err != nil {
+		t.Errorf("expected the enforced provider and config to be used, got: %v", err)
+	}
+
+	if err := ValidateBslSpec(context.Background(), fakeClient, nonAdminBsl, &oadpv1alpha1.EnforceBackupStorageLocationSpec{}, 2*time.Minute, nil); err == nil {
+		t.Errorf("expected an error without a provider")
 	}
 }
