@@ -62,7 +62,7 @@ const (
 	gcpProvider                   = "gcp"
 	awsProvider                   = "aws"
 	key                           = "key"
-	testAWSCredential             = "[default]\naws_access_key_id = AKIA\naws_secret_access_key = secret\n"
+	testAWSCredential             = "[default]\naws_access_key_id = AKIA\naws_secret_access_key = secret\n" // #nosec G101 -- fake credential for tests, not a real secret
 	bucket                        = "bucket"
 	region                        = "region"
 	test                          = "test"
@@ -970,7 +970,7 @@ func TestValidateBslSpecEnforcedFields(t *testing.T) {
 				},
 				Spec: nacv1alpha1.NonAdminBackupStorageLocationSpec{
 					BackupStorageLocationSpec: &velerov1.BackupStorageLocationSpec{
-						Provider: "aws",
+						Provider: awsProvider,
 						Credential: &corev1.SecretKeySelector{
 							LocalObjectReference: corev1.LocalObjectReference{
 								Name: "test-secret",
@@ -1122,7 +1122,7 @@ func TestValidateBslSpec(t *testing.T) {
 				},
 				Spec: nacv1alpha1.NonAdminBackupStorageLocationSpec{
 					BackupStorageLocationSpec: &velerov1.BackupStorageLocationSpec{
-						Provider: "aws",
+						Provider: awsProvider,
 						Credential: &corev1.SecretKeySelector{
 							LocalObjectReference: corev1.LocalObjectReference{
 								Name: "test-secret-2",
@@ -1148,7 +1148,7 @@ func TestValidateBslSpec(t *testing.T) {
 				},
 				Spec: nacv1alpha1.NonAdminBackupStorageLocationSpec{
 					BackupStorageLocationSpec: &velerov1.BackupStorageLocationSpec{
-						Provider: "aws",
+						Provider: awsProvider,
 						Credential: &corev1.SecretKeySelector{
 							LocalObjectReference: corev1.LocalObjectReference{
 								Name: "test-secret-3",
@@ -1174,7 +1174,7 @@ func TestValidateBslSpec(t *testing.T) {
 				},
 				Spec: nacv1alpha1.NonAdminBackupStorageLocationSpec{
 					BackupStorageLocationSpec: &velerov1.BackupStorageLocationSpec{
-						Provider: "aws",
+						Provider: awsProvider,
 						Credential: &corev1.SecretKeySelector{
 							LocalObjectReference: corev1.LocalObjectReference{
 								Name: "test-secret-4",

@@ -132,10 +132,6 @@ issues:
     - linters:
         - revive
       text: "^struct-tag: unknown option 'inline' in JSON tag$"
-    # TODO remove, mirrors the oadp-dev backlog exclusion added with the golangci-lint v2.0.2 -> v2.15.0 bump
-    - linters:
-        - revive
-      text: "^add-constant:"
     - linters:
         - revive
       text: "^add-constant: avoid magic numbers like '0', create a named constant for it$"

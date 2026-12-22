@@ -60,6 +60,22 @@ const (
 	azureClientCertificateKey = "AZURE_CLIENT_CERTIFICATE"
 
 	gcpServiceAccountType = "service_account"
+
+	// The constants below name values that the revive add-constant rule would
+	// otherwise flag on oadp-1.5, where the rule is not excluded as it is on
+	// oadp-dev.
+	emptyString    = ""
+	iniCommentHash = "#"
+
+	keyValueSeparatorEquals = "="
+	keyValueSeparatorColon  = ":"
+
+	profileSectionFieldCount   = 2 // "[profile name]" has two fields
+	minimumSectionHeaderLength = 2 // "[" + name + "]"
+	minimumQuotedValueLength   = 2 // opening and closing quote
+
+	doubleQuote = "\""
+	singleQuote = "'"
 )
 
 // InvalidCredentialError reports that the credential referenced by a
@@ -147,16 +163,16 @@ func ValidateNonAdminBslCredential(provider string, bslConfig map[string]string,
 // (for example "services" or "sso-session") are rejected.
 func validateAWSCredential(data []byte, bslConfig map[string]string) error {
 	sections := map[string]map[string]string{}
-	currentSection := ""
+	currentSection := emptyString
 	for i, rawLine := range strings.Split(string(data), "\n") {
 		lineNumber := i + 1
 		line := strings.TrimSuffix(rawLine, "\r")
 
-		if strings.TrimSpace(line) == "" {
+		if strings.TrimSpace(line) == emptyString {
 			continue
 		}
 		trimmedLeft := strings.TrimLeft(line, " \t")
-		if strings.HasPrefix(trimmedLeft, "#") || strings.HasPrefix(trimmedLeft, ";") {
+		if strings.HasPrefix(trimmedLeft, iniCommentHash) || strings.HasPrefix(trimmedLeft, ";") {
 			continue
 		}
 		if line[0] == ' ' || line[0] == '\t' {
@@ -184,17 +200,17 @@ func validateAWSCredential(data []byte, bslConfig map[string]string) error {
 				lineNumber, key, sortedKeys(allowedAWSCredentialKeys))
 		}
 		// The AWS SDK ignores properties outside of a section.
-		if currentSection != "" {
+		if currentSection != emptyString {
 			sections[currentSection][key] = value
 		}
 	}
 
 	profile := bslConfig[awsProfileConfig]
-	if profile == "" {
+	if profile == emptyString {
 		profile = awsDefaultProfile
 	}
-	if awsProfileValue(sections, profile, awsAccessKeyIDKey) == "" ||
-		awsProfileValue(sections, profile, awsSecretAccessKeyKey) == "" {
+	if awsProfileValue(sections, profile, awsAccessKeyIDKey) == emptyString ||
+		awsProfileValue(sections, profile, awsSecretAccessKeyKey) == emptyString {
 		return invalidCredential("aws credential profile %q must set %s and %s",
 			profile, awsAccessKeyIDKey, awsSecretAccessKeyKey)
 	}
@@ -214,11 +230,11 @@ func awsProfileValue(sections map[string]map[string]string, profile, key string)
 // awsProfileSection returns the content between the brackets of a section
 // header line, using the same comment handling as the AWS SDK.
 func awsProfileSection(line string) (string, bool) {
-	header, _, _ := strings.Cut(line, "#")
+	header, _, _ := strings.Cut(line, iniCommentHash)
 	header, _, _ = strings.Cut(header, ";")
 	header = strings.TrimSpace(header)
-	if len(header) < 2 || header[0] != '[' || header[len(header)-1] != ']' {
-		return "", false
+	if len(header) < minimumSectionHeaderLength || header[0] != '[' || header[len(header)-1] != ']' {
+		return emptyString, false
 	}
 	return strings.TrimSpace(header[1 : len(header)-1]), true
 }
@@ -230,10 +246,10 @@ func awsProfileSectionName(section string) (string, error) {
 	switch {
 	case len(fields) == 1:
 		return fields[0], nil
-	case len(fields) == 2 && fields[0] == "profile":
+	case len(fields) == profileSectionFieldCount && fields[0] == "profile":
 		return "profile " + fields[1], nil
 	default:
-		return "", fmt.Errorf("section [%s] is not allowed; only profile sections are supported", section)
+		return emptyString, fmt.Errorf("section [%s] is not allowed; only profile sections are supported", section)
 	}
 }
 
@@ -246,23 +262,23 @@ func awsProperty(line string) (key, value string, ok bool) {
 	}
 	trimmed = strings.TrimRight(trimmed, " \t")
 
-	separator := "="
-	equalsIndex := strings.Index(trimmed, "=")
-	colonIndex := strings.Index(trimmed, ":")
+	separator := keyValueSeparatorEquals
+	equalsIndex := strings.Index(trimmed, keyValueSeparatorEquals)
+	colonIndex := strings.Index(trimmed, keyValueSeparatorColon)
 	if equalsIndex == -1 || (colonIndex != -1 && colonIndex < equalsIndex) {
-		separator = ":"
+		separator = keyValueSeparatorColon
 	}
 	rawKey, rawValue, found := strings.Cut(trimmed, separator)
 	rawKey = strings.TrimSpace(rawKey)
-	if !found || rawKey == "" {
-		return "", "", false
+	if !found || rawKey == emptyString {
+		return emptyString, emptyString, false
 	}
 	return strings.ToLower(rawKey), unquoteAWSValue(strings.TrimSpace(rawValue)), true
 }
 
 // unquoteAWSValue removes one pair of matching outer quotes, like the AWS SDK.
 func unquoteAWSValue(value string) string {
-	if len(value) >= 2 &&
+	if len(value) >= minimumQuotedValueLength &&
 		((value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'')) {
 		return value[1 : len(value)-1]
 	}
@@ -286,7 +302,7 @@ func validateAzureCredential(data []byte, bslConfig map[string]string) error {
 		allowed[key] = struct{}{}
 	}
 	storageAccountKeyName := bslConfig[azureStorageAccountKeyEnvVarConfig]
-	if storageAccountKeyName != "" {
+	if storageAccountKeyName != emptyString {
 		if _, denied := deniedAzureCredentialKeys[storageAccountKeyName]; denied {
 			return invalidCredential("spec.config.%s can not be %q", azureStorageAccountKeyEnvVarConfig, storageAccountKeyName)
 		}
@@ -300,7 +316,7 @@ func validateAzureCredential(data []byte, bslConfig map[string]string) error {
 	for scanner.Scan() {
 		lineNumber++
 		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == emptyString || strings.HasPrefix(line, iniCommentHash) {
 			continue
 		}
 		key, value, ok := dotenvKeyValue(stripDotenvInlineComment(line))
@@ -320,9 +336,9 @@ func validateAzureCredential(data []byte, bslConfig map[string]string) error {
 		return invalidCredential("azure credential could not be read: %v", err)
 	}
 
-	hasStorageAccountKey := storageAccountKeyName != "" && values[storageAccountKeyName] != ""
-	hasServicePrincipal := values[azureTenantIDKey] != "" && values[azureClientIDKey] != "" &&
-		(values[azureClientSecretKey] != "" || values[azureClientCertificateKey] != "")
+	hasStorageAccountKey := storageAccountKeyName != emptyString && values[storageAccountKeyName] != emptyString
+	hasServicePrincipal := values[azureTenantIDKey] != emptyString && values[azureClientIDKey] != emptyString &&
+		(values[azureClientSecretKey] != emptyString || values[azureClientCertificateKey] != emptyString)
 	if !hasStorageAccountKey && !hasServicePrincipal {
 		return invalidCredential("azure credential must set the storage account key named by spec.config.%s, "+
 			"or %s, %s and either %s or %s",
@@ -360,34 +376,34 @@ func dotenvKeyValue(line string) (key, value string, ok bool) {
 	if strings.HasPrefix(line, "export ") {
 		line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
 	}
-	separator := strings.Index(line, "=")
-	colon := strings.Index(line, ":")
+	separator := strings.Index(line, keyValueSeparatorEquals)
+	colon := strings.Index(line, keyValueSeparatorColon)
 	if separator == -1 || (colon != -1 && colon < separator) {
 		separator = colon
 	}
 	if separator == -1 {
-		return "", "", false
+		return emptyString, emptyString, false
 	}
 	key = strings.TrimSpace(line[:separator])
-	if key == "" {
-		return "", "", false
+	if key == emptyString {
+		return emptyString, emptyString, false
 	}
 	return key, dotenvValue(strings.TrimSpace(line[separator+1:])), true
 }
 
 // dotenvValue unquotes a dotenv value the same way Velero's dotenv parser does.
 func dotenvValue(value string) string {
-	if len(value) >= 2 {
-		if strings.HasPrefix(value, `"`) && strings.HasSuffix(value, `"`) {
-			unquoted := strings.TrimSuffix(strings.TrimPrefix(value, `"`), `"`)
+	if len(value) >= minimumQuotedValueLength {
+		if strings.HasPrefix(value, doubleQuote) && strings.HasSuffix(value, doubleQuote) {
+			unquoted := strings.TrimSuffix(strings.TrimPrefix(value, doubleQuote), doubleQuote)
 			unquoted = strings.ReplaceAll(unquoted, `\n`, "\n")
 			unquoted = strings.ReplaceAll(unquoted, `\r`, "\r")
 			unquoted = strings.ReplaceAll(unquoted, `\\`, `\`)
 			unquoted = strings.ReplaceAll(unquoted, `\"`, `"`)
 			return unquoted
 		}
-		if strings.HasPrefix(value, "'") && strings.HasSuffix(value, "'") {
-			return strings.TrimSuffix(strings.TrimPrefix(value, "'"), "'")
+		if strings.HasPrefix(value, singleQuote) && strings.HasSuffix(value, singleQuote) {
+			return strings.TrimSuffix(strings.TrimPrefix(value, singleQuote), singleQuote)
 		}
 	}
 	return value

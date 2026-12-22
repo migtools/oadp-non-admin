@@ -37,12 +37,12 @@ import (
 	"github.com/migtools/oadp-non-admin/internal/common/function"
 )
 
-const notAllowedAWSCredential = "[default]\ncredential_process = /bin/sh -c \"id > /tmp/oadp-marker\"\n"
+const notAllowedAWSCredential = "[default]\ncredential_process = /bin/sh -c \"id > /tmp/oadp-marker\"\n" // #nosec G101 -- fake credential for validation tests, not a real secret
 
 var _ = ginkgo.Describe("NonAdminBackupStorageLocation credential validation", func() {
 	const (
 		nonAdminBslName    = "credential-check-bsl"
-		nonAdminSecretName = "credential-check-secret"
+		nonAdminSecretName = "credential-check-secret" // #nosec G101 -- test secret object name, not a credential
 		credentialKey      = "cloud"
 	)
 	var (
@@ -130,7 +130,7 @@ var _ = ginkgo.Describe("NonAdminBackupStorageLocation credential validation", f
 
 	ginkgo.It("removes the synced secret as soon as the credential is changed to one that is not allowed", func() {
 		ginkgo.By("Creating a non-admin secret with a static credential and an extra key")
-		nonAdminSecret := buildTestNonAdminSecretForBsl(nonAdminBslNamespace, nonAdminSecretName, "testAccessKeyId", "testSecretAccessKey")
+		nonAdminSecret := buildTestNonAdminSecretForBsl(nonAdminBslNamespace, nonAdminSecretName, "credentialTestAccessKeyId", "credentialTestSecretAccessKey")
 		nonAdminSecret.Data["extra"] = []byte("not used by the BSL")
 		gomega.Expect(k8sClient.Create(ctx, nonAdminSecret)).To(gomega.Succeed())
 
@@ -165,7 +165,7 @@ var _ = ginkgo.Describe("NonAdminBackupStorageLocation credential validation", f
 
 	ginkgo.It("recovers when a rejected credential is corrected, without editing the NonAdminBackupStorageLocation", func() {
 		ginkgo.By("Creating a non-admin secret with a credential that is not allowed")
-		nonAdminSecret := buildTestNonAdminSecretForBsl(nonAdminBslNamespace, nonAdminSecretName, "testAccessKeyId", "testSecretAccessKey")
+		nonAdminSecret := buildTestNonAdminSecretForBsl(nonAdminBslNamespace, nonAdminSecretName, "credentialTestAccessKeyId", "credentialTestSecretAccessKey")
 		nonAdminSecret.Data[credentialKey] = []byte(notAllowedAWSCredential)
 		gomega.Expect(k8sClient.Create(ctx, nonAdminSecret)).To(gomega.Succeed())
 
@@ -191,7 +191,7 @@ var _ = ginkgo.Describe("NonAdminBackupStorageLocation credential validation", f
 
 	ginkgo.It("syncs the credential of a typed secret as an Opaque secret", func() {
 		ginkgo.By("Creating a kubernetes.io/tls non-admin secret that also holds the credential")
-		nonAdminSecret := buildTestNonAdminSecretForBsl(nonAdminBslNamespace, nonAdminSecretName, "testAccessKeyId", "testSecretAccessKey")
+		nonAdminSecret := buildTestNonAdminSecretForBsl(nonAdminBslNamespace, nonAdminSecretName, "credentialTestAccessKeyId", "credentialTestSecretAccessKey")
 		nonAdminSecret.Type = corev1.SecretTypeTLS
 		nonAdminSecret.Data[corev1.TLSCertKey] = []byte("certificate")
 		nonAdminSecret.Data[corev1.TLSPrivateKeyKey] = []byte("private key")
